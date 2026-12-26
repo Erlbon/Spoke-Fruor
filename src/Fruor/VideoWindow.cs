@@ -187,8 +187,8 @@ internal sealed class VideoWindow : Form
 
     private void HideFlyouts()
     {
-        if (_channelFlyout.Visible) _channelFlyout.Hide();
-        if (_controlFlyout.Visible) _controlFlyout.Hide();
+        if (_channelFlyout?.Visible == true) _channelFlyout.Hide();
+        if (_controlFlyout?.Visible == true) _controlFlyout.Hide();
     }
 
     private void ToggleChannelFlyout()
@@ -260,6 +260,7 @@ internal sealed class VideoWindow : Form
 
     private void PositionFlyouts()
     {
+        if (_channelFlyout == null || _controlFlyout == null) return;
         if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) { HideFlyouts(); return; }
         Rectangle screen = ScreenBounds;
         Point origin = PointToScreen(Point.Empty);
