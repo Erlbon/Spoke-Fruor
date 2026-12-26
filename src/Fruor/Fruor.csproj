@@ -8,6 +8,9 @@
     <RootNamespace>Fruor</RootNamespace>
     <UseWindowsForms>true</UseWindowsForms>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- Self-contained, so fruor.exe runs beside Roda.exe on Roda's own runtime, on a PC without a .NET install. -->
+    <SelfContained>true</SelfContained>
   </PropertyGroup>
 
 </Project>

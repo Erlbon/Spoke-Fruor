@@ -41,6 +41,14 @@ internal static class LibVlc
     [DllImport(Lib)] public static extern void libvlc_media_release(nint media);
     [DllImport(Lib)] public static extern int libvlc_media_parse_with_options(nint media, int flags, int timeout);
     [DllImport(Lib)] public static extern int libvlc_media_get_parsed_status(nint media);
+    [DllImport(Lib)] private static extern int libvlc_media_get_stats(nint media, [Out] int[] stats);
+
+    /// <summary>Whether any sound or picture ever came out of it.</summary>
+    public static bool Decoded(nint media)
+    {
+        var stats = new int[15];   // libvlc_media_stats_t: fifteen 4-byte numbers; decoded video is the 7th, audio the 8th
+        return libvlc_media_get_stats(media, stats) != 0 && (stats[6] > 0 || stats[7] > 0);
+    }
     [DllImport(Lib)] private static extern nint libvlc_media_get_meta(nint media, int which);
     [DllImport(Lib)] public static extern nint libvlc_media_subitems(nint media);
     [DllImport(Lib)] public static extern void libvlc_media_list_lock(nint list);

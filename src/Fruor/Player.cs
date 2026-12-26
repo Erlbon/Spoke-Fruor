@@ -186,7 +186,8 @@ internal sealed class Player
             Start(_index);
             return;
         }
-        if (state == LibVlc.Error) _write(Json(new { @event = "error", text = "This could not be played." }));
+        // a dead address "ends" like a finished song does: the difference is that nothing ever came out of it
+        if (state == LibVlc.Error || !LibVlc.Decoded(_items[_index])) _write(Json(new { @event = "error", text = "This could not be played." }));
         if (_index + 1 < _items.Count) Start(_index + 1);
         else
         {
