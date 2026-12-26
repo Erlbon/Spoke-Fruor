@@ -37,8 +37,9 @@ internal static class Program
         _ = window.Handle;
         nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
-        var player = new Player(surface, window.ShowPicture, Write);
+        var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write);
         window.Closed += () => player.Send(new Command("stop"));
+        window.PlayPauseRequested += () => player.Send(new Command("playpause"));
 
         var playing = new Thread(() =>
         {

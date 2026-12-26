@@ -10,17 +10,22 @@ internal sealed class Player
     private readonly BlockingCollection<Command> _commands = new();
     private readonly List<nint> _items = new();
     private readonly nint _window;
-    private readonly Action<bool> _video;
+    private readonly Action<bool, bool> _video;
+    private readonly Func<string?> _cropRatio;
     private readonly Action<string> _write;
     private nint _vlc, _player;
     private int _index;
     private bool _wanted;      // playing was asked for, so the end of one item starts the next
+    private bool _raisePending;
+    private bool _cropInitialized;
+    private string? _appliedCrop;
     private string _last = "";
 
-    public Player(nint window, Action<bool> video, Action<string> write)
+    public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write)
     {
         _window = window;
         _video = video;
+        _cropRatio = cropRatio;
         _write = write;
     }
 
@@ -69,6 +74,12 @@ internal sealed class Player
                 if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Paused) LibVlc.libvlc_media_player_set_pause(_player, 0);
                 else Start(_index);
                 _wanted = true;
+                _raisePending = true;
+                break;
+            case "playpause":
+                if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Playing) LibVlc.libvlc_media_player_set_pause(_player, 1);
+                else if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Paused) LibVlc.libvlc_media_player_set_pause(_player, 0);
+                else Start(_index);
                 break;
             case "pause":
                 LibVlc.libvlc_media_player_set_pause(_player, 1);
@@ -125,6 +136,7 @@ internal sealed class Player
         if (_items.Count == 0) return;
         _index = ((index % _items.Count) + _items.Count) % _items.Count;
         _wanted = true;
+        _raisePending = true;
         LibVlc.libvlc_media_player_stop(_player);
         LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
         LibVlc.libvlc_media_player_play(_player);
@@ -151,8 +163,28 @@ internal sealed class Player
 
         state = LibVlc.libvlc_media_player_get_state(_player);
         bool video = state is LibVlc.Playing or LibVlc.Paused && LibVlc.libvlc_media_player_has_vout(_player) > 0;
+        if (video)
+        {
+            string? crop = _cropRatio();
+            if (!_cropInitialized || !string.Equals(crop, _appliedCrop, StringComparison.Ordinal))
+            {
+                LibVlc.libvlc_video_set_crop_geometry(_player, crop);
+                _appliedCrop = crop;
+                _cropInitialized = true;
+            }
+        }
+        else if (state is not (LibVlc.Opening or LibVlc.Buffering))
+        {
+            _cropInitialized = false;
+            _appliedCrop = null;
+        }
         // while one item gives way to the next there is no picture for a moment; the window stays
-        if (state is not (LibVlc.Opening or LibVlc.Buffering)) _video(video);
+        if (state is not (LibVlc.Opening or LibVlc.Buffering))
+        {
+            bool raise = video && _raisePending;
+            if (raise) _raisePending = false;
+            _video(video, raise);
+        }
 
         nint media = _items.Count > 0 ? _items[_index] : 0;
         string now = Json(new
@@ -186,8 +218,14 @@ internal sealed class Player
             Start(_index);
             return;
         }
-        // a dead address "ends" like a finished song does: the difference is that nothing ever came out of it
-        if (state == LibVlc.Error || !LibVlc.Decoded(_items[_index])) _write(Json(new { @event = "error", text = "This could not be played." }));
+        // a dead address "ends" like a finished song does: stop cleanly on failure instead of cascading through dead streams
+        if (state == LibVlc.Error || !LibVlc.Decoded(_items[_index]))
+        {
+            _write(Json(new { @event = "error", text = "This could not be played." }));
+            _wanted = false;
+            LibVlc.libvlc_media_player_stop(_player);
+            return;
+        }
         if (_index + 1 < _items.Count) Start(_index + 1);
         else
         {

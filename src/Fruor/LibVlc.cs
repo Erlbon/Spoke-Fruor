@@ -71,6 +71,7 @@ internal static class LibVlc
     [DllImport(Lib)] public static extern uint libvlc_media_player_has_vout(nint player);
     [DllImport(Lib)] public static extern void libvlc_video_set_mouse_input(nint player, uint on);
     [DllImport(Lib)] public static extern void libvlc_video_set_key_input(nint player, uint on);
+    [DllImport(Lib)] public static extern void libvlc_video_set_crop_geometry(nint player, [MarshalAs(UnmanagedType.LPUTF8Str)] string? geometry);
     [DllImport(Lib)] public static extern nint libvlc_audio_equalizer_new_from_preset(uint index);
     [DllImport(Lib)] public static extern int libvlc_audio_equalizer_set_amp_at_index(nint equalizer, float amp, uint band);
     [DllImport(Lib)] public static extern void libvlc_audio_equalizer_release(nint equalizer);
