@@ -13,4 +13,8 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\tv-front.jpg" />
+  </ItemGroup>
+
 </Project>
