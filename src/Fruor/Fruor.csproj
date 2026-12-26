@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- fruor.exe: plays what Roda's deck asks for, with VLC's engine (libVLC). No VLC code is in here or shipped with it:
+       libvlc.dll is loaded from the folder named on the command line. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>fruor</AssemblyName>
+    <RootNamespace>Fruor</RootNamespace>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+</Project>

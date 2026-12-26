@@ -1,0 +1,16 @@
+<Project>
+  <!-- Spoke-Fruor's own build settings. When Roda builds fruor.exe from its submodule (Spokes/Spoke-Fruor), this file is
+       the one MSBuild finds, not Roda's. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Platforms>x64;AnyCPU</Platforms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.1.0</Version>
+    <Company>Spoke-Fruor</Company>
+    <Product>Spoke-Fruor</Product>
+    <Copyright>Copyright 2026 the Spoke-Fruor contributors</Copyright>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,223 @@
+// The list being played and libVLC's one player. Everything here runs on one thread of its own: libVLC's stop waits for
+// its video output, which talks to the window's thread, so calling it from there can hang.
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace Fruor;
+
+internal sealed class Player
+{
+    private readonly BlockingCollection<Command> _commands = new();
+    private readonly List<nint> _items = new();
+    private readonly nint _window;
+    private readonly Action<bool> _video;
+    private readonly Action<string> _write;
+    private nint _vlc, _player;
+    private int _index;
+    private bool _wanted;      // playing was asked for, so the end of one item starts the next
+    private string _last = "";
+
+    public Player(nint window, Action<bool> video, Action<string> write)
+    {
+        _window = window;
+        _video = video;
+        _write = write;
+    }
+
+    public void Send(Command command) => _commands.Add(command);
+
+    public void Run()
+    {
+        _vlc = LibVlc.libvlc_new(0, 0);
+        if (_vlc == 0) throw new InvalidOperationException("VLC's engine did not start.");
+        _player = LibVlc.libvlc_media_player_new(_vlc);
+        LibVlc.libvlc_media_player_set_hwnd(_player, _window);
+        LibVlc.libvlc_video_set_mouse_input(_player, 0);
+        LibVlc.libvlc_video_set_key_input(_player, 0);
+        _write("{\"event\":\"ready\"}");
+
+        while (true)
+        {
+            if (_commands.TryTake(out Command? command, 250))
+            {
+                if (command.Cmd == "quit") break;
+                Do(command);
+            }
+            Tick();
+        }
+
+        LibVlc.libvlc_media_player_stop(_player);
+        Clear();
+        LibVlc.libvlc_media_player_release(_player);
+        LibVlc.libvlc_release(_vlc);
+    }
+
+    private void Do(Command c)
+    {
+        switch (c.Cmd)
+        {
+            case "open" when c.Items is { Length: > 0 }:
+                Clear();
+                foreach (string item in c.Items)
+                    _items.Add(item.Contains("://") ? LibVlc.libvlc_media_new_location(_vlc, item) : LibVlc.libvlc_media_new_path(_vlc, item));
+                Start(c.Index);
+                break;
+            case "disc" when c.Drive is { Length: > 0 }:
+                OpenDisc(c.Drive, c.Index);
+                break;
+            case "play":
+                if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Paused) LibVlc.libvlc_media_player_set_pause(_player, 0);
+                else Start(_index);
+                _wanted = true;
+                break;
+            case "pause":
+                LibVlc.libvlc_media_player_set_pause(_player, 1);
+                break;
+            case "stop":
+                _wanted = false;
+                LibVlc.libvlc_media_player_stop(_player);
+                break;
+            case "next":
+                Start(_index + 1);
+                break;
+            case "previous":
+                // as a CD player: back to the start of this one first, to the one before only in its first 3 seconds
+                if (LibVlc.libvlc_media_player_get_time(_player) > 3000 && LibVlc.libvlc_media_player_is_seekable(_player) != 0)
+                    LibVlc.libvlc_media_player_set_time(_player, 0);
+                else Start(_index - 1);
+                break;
+            case "seek":
+                if (LibVlc.libvlc_media_player_is_seekable(_player) != 0)
+                    LibVlc.libvlc_media_player_set_time(_player, (long)(Math.Max(0, c.Seconds) * 1000));
+                break;
+            case "tone":
+                SetTone(c.Bass, c.Treble);
+                break;
+        }
+    }
+
+    private void OpenDisc(string drive, int index)
+    {
+        Clear();
+        nint disc = LibVlc.libvlc_media_new_location(_vlc, "cdda:///" + drive.TrimEnd('\\') + "/");
+        LibVlc.libvlc_media_parse_with_options(disc, LibVlc.ParseNetwork, 15000);
+        for (int waited = 0; waited < 15000 && LibVlc.libvlc_media_get_parsed_status(disc) == 0; waited += 100) Thread.Sleep(100);
+        _items.AddRange(SubItems(disc));
+        LibVlc.libvlc_media_release(disc);
+        if (_items.Count == 0) _write(Json(new { @event = "error", text = "No audio tracks in drive " + drive + "." }));
+        else Start(index);
+    }
+
+    private static List<nint> SubItems(nint media)
+    {
+        var found = new List<nint>();
+        nint list = LibVlc.libvlc_media_subitems(media);
+        if (list == 0) return found;
+        LibVlc.libvlc_media_list_lock(list);
+        for (int i = 0; i < LibVlc.libvlc_media_list_count(list); i++) found.Add(LibVlc.libvlc_media_list_item_at_index(list, i));
+        LibVlc.libvlc_media_list_unlock(list);
+        LibVlc.libvlc_media_list_release(list);
+        return found;
+    }
+
+    private void Start(int index)
+    {
+        if (_items.Count == 0) return;
+        _index = ((index % _items.Count) + _items.Count) % _items.Count;
+        _wanted = true;
+        LibVlc.libvlc_media_player_stop(_player);
+        LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
+        LibVlc.libvlc_media_player_play(_player);
+    }
+
+    private void SetTone(float bass, float treble)
+    {
+        if (bass == 0 && treble == 0)
+        {
+            LibVlc.libvlc_media_player_set_equalizer(_player, 0);
+            return;
+        }
+        nint flat = LibVlc.libvlc_audio_equalizer_new_from_preset(0);
+        foreach ((uint band, float amp) in Tone.Bands(bass, treble))
+            LibVlc.libvlc_audio_equalizer_set_amp_at_index(flat, amp, band);
+        LibVlc.libvlc_media_player_set_equalizer(_player, flat);
+        LibVlc.libvlc_audio_equalizer_release(flat);
+    }
+
+    private void Tick()
+    {
+        int state = LibVlc.libvlc_media_player_get_state(_player);
+        if (_wanted && state is LibVlc.Ended or LibVlc.Error) Finished(state);
+
+        state = LibVlc.libvlc_media_player_get_state(_player);
+        bool video = state is LibVlc.Playing or LibVlc.Paused && LibVlc.libvlc_media_player_has_vout(_player) > 0;
+        // while one item gives way to the next there is no picture for a moment; the window stays
+        if (state is not (LibVlc.Opening or LibVlc.Buffering)) _video(video);
+
+        nint media = _items.Count > 0 ? _items[_index] : 0;
+        string now = Json(new
+        {
+            @event = "state",
+            playing = state is LibVlc.Playing or LibVlc.Opening or LibVlc.Buffering,
+            paused = state == LibVlc.Paused,
+            index = _index,
+            count = _items.Count,
+            title = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaNowPlaying) ?? LibVlc.Meta(media, LibVlc.MetaTitle),
+            artist = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaArtist),
+            position = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player) / 1000),
+            length = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player) / 1000),
+            seekable = LibVlc.libvlc_media_player_is_seekable(_player) != 0,
+            video,
+        });
+        if (now == _last) return;
+        _last = now;
+        _write(now);
+    }
+
+    /// <summary>An item ended or failed: a station's .pls or .m3u turns into what it names; otherwise the next one.</summary>
+    private void Finished(int state)
+    {
+        List<nint> named = SubItems(_items[_index]);
+        if (named.Count > 0)
+        {
+            LibVlc.libvlc_media_release(_items[_index]);
+            _items.RemoveAt(_index);
+            _items.InsertRange(_index, named);
+            Start(_index);
+            return;
+        }
+        if (state == LibVlc.Error) _write(Json(new { @event = "error", text = "This could not be played." }));
+        if (_index + 1 < _items.Count) Start(_index + 1);
+        else
+        {
+            _wanted = false;
+            LibVlc.libvlc_media_player_stop(_player);
+        }
+    }
+
+    private void Clear()
+    {
+        _wanted = false;
+        LibVlc.libvlc_media_player_stop(_player);
+        foreach (nint item in _items) LibVlc.libvlc_media_release(item);
+        _items.Clear();
+        _index = 0;
+    }
+
+    private static string Json(object value) => JsonSerializer.Serialize(value);
+}
+
+/// <summary>Bass and treble knobs, in decibels, on libVLC's ten equalizer bands (60 Hz to 16 kHz).</summary>
+internal static class Tone
+{
+    public static IEnumerable<(uint Band, float Amp)> Bands(float bass, float treble)
+    {
+        yield return (0, bass);
+        yield return (1, bass);
+        yield return (2, bass / 2);
+        yield return (6, treble / 2);
+        yield return (7, treble);
+        yield return (8, treble);
+        yield return (9, treble);
+    }
+}

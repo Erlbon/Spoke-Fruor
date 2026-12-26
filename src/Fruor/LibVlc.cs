@@ -1,0 +1,70 @@
+// The part of libVLC 3's C interface that fruor uses (include/vlc/*.h). libVLC is LGPL 2.1+ and is not part of this
+// program: it is loaded at run time from the folder given with --vlc.
+using System.Runtime.InteropServices;
+
+namespace Fruor;
+
+internal static class LibVlc
+{
+    private const string Lib = "libvlc";
+
+    // libvlc_state_t
+    public const int Opening = 1, Buffering = 2, Playing = 3, Paused = 4, Stopped = 5, Ended = 6, Error = 7;
+
+    // libvlc_meta_t
+    public const int MetaTitle = 0, MetaArtist = 1, MetaNowPlaying = 12;
+
+    public const int ParseNetwork = 0x01;
+
+    private static nint _library;
+
+    public static void Load(string folder)
+    {
+        NativeLibrary.Load(Path.Combine(folder, "libvlccore.dll"));
+        _library = NativeLibrary.Load(Path.Combine(folder, "libvlc.dll"));
+        NativeLibrary.SetDllImportResolver(typeof(LibVlc).Assembly, (name, _, _) => name == Lib ? _library : 0);
+    }
+
+    public static string? Meta(nint media, int which)
+    {
+        nint text = libvlc_media_get_meta(media, which);
+        if (text == 0) return null;
+        try { return Marshal.PtrToStringUTF8(text); }
+        finally { libvlc_free(text); }
+    }
+
+    [DllImport(Lib)] public static extern nint libvlc_new(int argc, nint argv);
+    [DllImport(Lib)] public static extern void libvlc_release(nint instance);
+    [DllImport(Lib)] public static extern void libvlc_free(nint pointer);
+    [DllImport(Lib)] public static extern nint libvlc_media_new_location(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string mrl);
+    [DllImport(Lib)] public static extern nint libvlc_media_new_path(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+    [DllImport(Lib)] public static extern void libvlc_media_release(nint media);
+    [DllImport(Lib)] public static extern int libvlc_media_parse_with_options(nint media, int flags, int timeout);
+    [DllImport(Lib)] public static extern int libvlc_media_get_parsed_status(nint media);
+    [DllImport(Lib)] private static extern nint libvlc_media_get_meta(nint media, int which);
+    [DllImport(Lib)] public static extern nint libvlc_media_subitems(nint media);
+    [DllImport(Lib)] public static extern void libvlc_media_list_lock(nint list);
+    [DllImport(Lib)] public static extern void libvlc_media_list_unlock(nint list);
+    [DllImport(Lib)] public static extern int libvlc_media_list_count(nint list);
+    [DllImport(Lib)] public static extern nint libvlc_media_list_item_at_index(nint list, int index);
+    [DllImport(Lib)] public static extern void libvlc_media_list_release(nint list);
+    [DllImport(Lib)] public static extern nint libvlc_media_player_new(nint instance);
+    [DllImport(Lib)] public static extern void libvlc_media_player_release(nint player);
+    [DllImport(Lib)] public static extern void libvlc_media_player_set_media(nint player, nint media);
+    [DllImport(Lib)] public static extern void libvlc_media_player_set_hwnd(nint player, nint window);
+    [DllImport(Lib)] public static extern int libvlc_media_player_play(nint player);
+    [DllImport(Lib)] public static extern void libvlc_media_player_set_pause(nint player, int pause);
+    [DllImport(Lib)] public static extern void libvlc_media_player_stop(nint player);
+    [DllImport(Lib)] public static extern int libvlc_media_player_get_state(nint player);
+    [DllImport(Lib)] public static extern long libvlc_media_player_get_time(nint player);
+    [DllImport(Lib)] public static extern void libvlc_media_player_set_time(nint player, long milliseconds);
+    [DllImport(Lib)] public static extern long libvlc_media_player_get_length(nint player);
+    [DllImport(Lib)] public static extern int libvlc_media_player_is_seekable(nint player);
+    [DllImport(Lib)] public static extern uint libvlc_media_player_has_vout(nint player);
+    [DllImport(Lib)] public static extern void libvlc_video_set_mouse_input(nint player, uint on);
+    [DllImport(Lib)] public static extern void libvlc_video_set_key_input(nint player, uint on);
+    [DllImport(Lib)] public static extern nint libvlc_audio_equalizer_new_from_preset(uint index);
+    [DllImport(Lib)] public static extern int libvlc_audio_equalizer_set_amp_at_index(nint equalizer, float amp, uint band);
+    [DllImport(Lib)] public static extern void libvlc_audio_equalizer_release(nint equalizer);
+    [DllImport(Lib)] public static extern int libvlc_media_player_set_equalizer(nint player, nint equalizer);
+}
