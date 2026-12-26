@@ -69,9 +69,49 @@ internal static class LibVlc
     [DllImport(Lib)] public static extern long libvlc_media_player_get_length(nint player);
     [DllImport(Lib)] public static extern int libvlc_media_player_is_seekable(nint player);
     [DllImport(Lib)] public static extern uint libvlc_media_player_has_vout(nint player);
+    // libvlc_video_adjust_option_t
+    public const uint AdjustEnable = 0, AdjustContrast = 1, AdjustBrightness = 2, AdjustHue = 3, AdjustSaturation = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TrackDescription
+    {
+        public int Id;
+        public nint Name;
+        public nint Next;
+    }
+
+    public static List<(int Id, string Name)> SubtitleTracks(nint player)
+    {
+        var list = new List<(int, string)>();
+        nint head = libvlc_video_get_spu_description(player);
+        if (head == 0) return list;
+        try
+        {
+            for (nint p = head; p != 0;)
+            {
+                var td = Marshal.PtrToStructure<TrackDescription>(p);
+                string name = td.Name != 0 ? (Marshal.PtrToStringUTF8(td.Name) ?? $"Track {td.Id}") : $"Track {td.Id}";
+                list.Add((td.Id, name));
+                p = td.Next;
+            }
+        }
+        finally { libvlc_track_description_list_release(head); }
+        return list;
+    }
+
     [DllImport(Lib)] public static extern void libvlc_video_set_mouse_input(nint player, uint on);
     [DllImport(Lib)] public static extern void libvlc_video_set_key_input(nint player, uint on);
     [DllImport(Lib)] public static extern void libvlc_video_set_crop_geometry(nint player, [MarshalAs(UnmanagedType.LPUTF8Str)] string? geometry);
+    [DllImport(Lib)] public static extern void libvlc_video_set_adjust_int(nint player, uint option, int value);
+    [DllImport(Lib)] public static extern void libvlc_video_set_adjust_float(nint player, uint option, float value);
+    [DllImport(Lib)] public static extern int libvlc_video_get_spu(nint player);
+    [DllImport(Lib)] public static extern int libvlc_video_set_spu(nint player, int spu);
+    [DllImport(Lib)] private static extern nint libvlc_video_get_spu_description(nint player);
+    [DllImport(Lib)] private static extern void libvlc_track_description_list_release(nint list);
+    [DllImport(Lib)] public static extern int libvlc_audio_get_volume(nint player);
+    [DllImport(Lib)] public static extern int libvlc_audio_set_volume(nint player, int volume);
+    [DllImport(Lib)] public static extern int libvlc_audio_get_mute(nint player);
+    [DllImport(Lib)] public static extern void libvlc_audio_set_mute(nint player, int status);
     [DllImport(Lib)] public static extern nint libvlc_audio_equalizer_new_from_preset(uint index);
     [DllImport(Lib)] public static extern int libvlc_audio_equalizer_set_amp_at_index(nint equalizer, float amp, uint band);
     [DllImport(Lib)] public static extern void libvlc_audio_equalizer_release(nint equalizer);

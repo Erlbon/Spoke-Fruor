@@ -12,6 +12,9 @@ internal sealed class Player
     private readonly nint _window;
     private readonly Action<bool, bool> _video;
     private readonly Func<string?> _cropRatio;
+    private readonly Action<int>? _channelChanged;
+    private readonly Action<IReadOnlyList<string>, int>? _channelsLoaded;
+    private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private nint _vlc, _player;
     private int _index;
@@ -19,14 +22,20 @@ internal sealed class Player
     private bool _raisePending;
     private bool _cropInitialized;
     private string? _appliedCrop;
+    private float _brightness = 1f, _contrast = 1f, _saturation = 1f;
+    private bool _adjustEnabled;
     private string _last = "";
 
-    public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write)
+    public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write,
+        Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null, Action<string>? osd = null)
     {
         _window = window;
         _video = video;
         _cropRatio = cropRatio;
         _write = write;
+        _channelChanged = channelChanged;
+        _channelsLoaded = channelsLoaded;
+        _osd = osd;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -65,6 +74,15 @@ internal sealed class Player
                 Clear();
                 foreach (string item in c.Items)
                     _items.Add(item.Contains("://") ? LibVlc.libvlc_media_new_location(_vlc, item) : LibVlc.libvlc_media_new_path(_vlc, item));
+                string[] displayNames = new string[c.Items.Length];
+                for (int i = 0; i < c.Items.Length; i++)
+                    displayNames[i] = c.Names != null && i < c.Names.Length && !string.IsNullOrWhiteSpace(c.Names[i])
+                        ? c.Names[i]
+                        : Path.GetFileNameWithoutExtension(c.Items[i]);
+                _channelsLoaded?.Invoke(displayNames, c.Index);
+                Start(c.Index);
+                break;
+            case "jump":
                 Start(c.Index);
                 break;
             case "disc" when c.Drive is { Length: > 0 }:
@@ -104,7 +122,54 @@ internal sealed class Player
             case "tone":
                 SetTone(c.Bass, c.Treble);
                 break;
+            case "picture":
+                _brightness = Math.Clamp(c.Brightness ?? _brightness, 0.4f, 1.8f);
+                _contrast = Math.Clamp(c.Contrast ?? _contrast, 0.4f, 1.8f);
+                _saturation = Math.Clamp(c.Saturation ?? _saturation, 0f, 2f);
+                ApplyPicture();
+                break;
+            case "volume" when c.Volume is int vol:
+                vol = Math.Clamp(vol, 0, 100);
+                LibVlc.libvlc_audio_set_mute(_player, vol == 0 ? 1 : 0);
+                if (vol > 0) LibVlc.libvlc_audio_set_volume(_player, vol);
+                _osd?.Invoke(vol == 0 ? "MUTED" : $"VOL {vol}%");
+                break;
+            case "mute":
+                int nextMute = LibVlc.libvlc_audio_get_mute(_player) == 0 ? 1 : 0;
+                LibVlc.libvlc_audio_set_mute(_player, nextMute);
+                _osd?.Invoke(nextMute != 0 ? "MUTED" : "SOUND ON");
+                break;
+            case "subtitles":
+                CycleSubtitles();
+                break;
         }
+    }
+
+    private void ApplyPicture()
+    {
+        bool custom = MathF.Abs(_brightness - 1f) > 0.01f || MathF.Abs(_contrast - 1f) > 0.01f || MathF.Abs(_saturation - 1f) > 0.01f;
+        if (custom || _adjustEnabled)
+        {
+            LibVlc.libvlc_video_set_adjust_int(_player, LibVlc.AdjustEnable, custom ? 1 : 0);
+            _adjustEnabled = custom;
+            if (custom)
+            {
+                LibVlc.libvlc_video_set_adjust_float(_player, LibVlc.AdjustBrightness, _brightness);
+                LibVlc.libvlc_video_set_adjust_float(_player, LibVlc.AdjustContrast, _contrast);
+                LibVlc.libvlc_video_set_adjust_float(_player, LibVlc.AdjustSaturation, _saturation);
+            }
+        }
+    }
+
+    private void CycleSubtitles()
+    {
+        var tracks = LibVlc.SubtitleTracks(_player);
+        if (tracks.Count == 0) { _osd?.Invoke("NO SUBTITLES"); return; }
+        int cur = LibVlc.libvlc_video_get_spu(_player);
+        int pos = tracks.FindIndex(t => t.Id == cur);
+        var next = tracks[(pos + 1) % tracks.Count];
+        LibVlc.libvlc_video_set_spu(_player, next.Id);
+        _osd?.Invoke(next.Id < 0 ? "SUBS OFF" : $"SUB: {next.Name}");
     }
 
     private void OpenDisc(string drive, int index)
@@ -137,6 +202,7 @@ internal sealed class Player
         _index = ((index % _items.Count) + _items.Count) % _items.Count;
         _wanted = true;
         _raisePending = true;
+        _channelChanged?.Invoke(_index);
         LibVlc.libvlc_media_player_stop(_player);
         LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
         LibVlc.libvlc_media_player_play(_player);
@@ -171,6 +237,7 @@ internal sealed class Player
                 LibVlc.libvlc_video_set_crop_geometry(_player, crop);
                 _appliedCrop = crop;
                 _cropInitialized = true;
+                if (_adjustEnabled) ApplyPicture();
             }
         }
         else if (state is not (LibVlc.Opening or LibVlc.Buffering))

@@ -5,8 +5,9 @@ using System.Text.Json;
 
 namespace Fruor;
 
-internal sealed record Command(string Cmd, string[]? Items = null, int Index = 0, string? Drive = null,
-    double Seconds = 0, float Bass = 0, float Treble = 0);
+internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, int Index = 0, string? Drive = null,
+    double Seconds = 0, float Bass = 0, float Treble = 0,
+    float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null);
 
 internal static class Program
 {
@@ -37,9 +38,16 @@ internal static class Program
         _ = window.Handle;
         nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
-        var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write);
+        var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
+            window.SetChannelIndex, window.SetChannels, window.ShowOsd);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
+        window.StepChannelRequested += delta => player.Send(new Command(delta > 0 ? "next" : "previous"));
+        window.TuneChannelRequested += idx => player.Send(new Command("jump", Index: idx));
+        window.PictureChanged += (b, c, s) => player.Send(new Command("picture", Brightness: b, Contrast: c, Saturation: s));
+        window.VolumeChanged += v => player.Send(new Command("volume", Volume: v));
+        window.MuteRequested += () => player.Send(new Command("mute"));
+        window.SubtitlesRequested += () => player.Send(new Command("subtitles"));
 
         var playing = new Thread(() =>
         {
