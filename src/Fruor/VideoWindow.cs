@@ -1,6 +1,8 @@
-// Where a film's picture is drawn: a late-1960s walnut-and-chrome colour television cabinet (photorealistic studio
-// front plate with no maker's name or mark; live video renders inside the recessed curved CRT opening). The set is a
-// frame: the program that started Fruor works the picture.
+// Where a film's picture is drawn: a sleek full-frame 1968 walnut-and-chrome Roda TV cabinet where the curved CRT
+// expands to the limits of the outer chrome frame (~75% pure video area, zero wasted desktop space). The round-dot
+// raster channel list ('<' right tab) and 4 vertical picture/volume sliders ('CONTROLS' bottom-left tab) float cleanly
+// over libVLC as owned black/translucent flyouts, with a direct 'SUB' toggle in the bottom-right corner.
+// Assets/tv-front.jpg is preserved intact (and 9-sliced for the authentic walnut & outer chrome border).
 using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -19,33 +21,13 @@ internal sealed class VideoWindow : Form
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
 
-    // Exact pure-black CRT glass opening inside Assets/tv-front.jpg (1248x832: L=156..840, T=140..653).
-    private const float ScreenX = 0.1245f;
-    private const float ScreenY = 0.1680f;
-    private const float ScreenW = 0.5495f;
-    private const float ScreenH = 0.6175f;
-    private const float ScreenCornerFrac = 0.048f;
+    // Frame margins: real walnut wood + outer chrome border + slim dark CRT rim (CRT fills ~88% W x ~84% H).
+    private const int WoodPad = 14;
+    private const int ChromePad = 5;
+    private const int RimTop = 10, RimLeft = 14, RimRight = 22, RimBottom = 28;
+    private const float ScreenCornerFrac = 0.036f;
 
-    // Exact perforated speaker grille interior inside Assets/tv-front.jpg (1248x832: inside chrome trim above COLOUR TUBE).
-    private const float GrilleX = 0.761f;
-    private const float GrilleY = 0.122f;
-    private const float GrilleW = 0.138f;
-    private const float GrilleH = 0.332f;
-
-    // Normalized cabinet control centers & radii measured on Assets/tv-front.jpg (1248x832).
-    private enum ControlId { None, Brightness, Colour, Contrast, Subtitles, ColorBadge, ChannelDial, PullOnVol, Headphones, SpeakerGrille, ColourTubeBar }
-    private static readonly (ControlId Id, float Cx, float Cy, float Rx, float Ry, string Tip)[] Hotspots =
-    [
-        (ControlId.Brightness,    0.128f, 0.900f, 0.025f, 0.038f, "Brightness (drag or scroll · double-click to reset)"),
-        (ControlId.Colour,        0.200f, 0.900f, 0.025f, 0.038f, "Colour / B&W (drag or scroll · double-click to reset)"),
-        (ControlId.Contrast,      0.273f, 0.900f, 0.025f, 0.038f, "Contrast (drag or scroll · double-click to reset)"),
-        (ControlId.Subtitles,     0.345f, 0.900f, 0.025f, 0.038f, "Subtitles (click to cycle tracks)"),
-        (ControlId.ColourTubeBar, 0.829f, 0.487f, 0.072f, 0.022f, "Grille display style: Black dots / Glowing dots (click or press G)"),
-        (ControlId.ColorBadge,    0.829f, 0.564f, 0.024f, 0.040f, "Fill CRT / Original aspect (click or press C)"),
-        (ControlId.ChannelDial,   0.829f, 0.728f, 0.056f, 0.084f, "Channel selector (click or scroll to step)"),
-        (ControlId.PullOnVol,     0.838f, 0.902f, 0.025f, 0.038f, "Volume (drag or scroll) · Click to power off TV"),
-        (ControlId.Headphones,    0.907f, 0.896f, 0.020f, 0.038f, "Mute / Unmute"),
-    ];
+    private enum BezelHit { None, ChannelTab, ControlsTab, SubToggle }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
@@ -56,32 +38,29 @@ internal sealed class VideoWindow : Form
     private static readonly Bitmap? FrontPlate = LoadPlate();
 
     private readonly Panel _picture = new() { BackColor = Color.Black };
-    private Bitmap? _scaledCache;
+    private readonly ChannelFlyout _channelFlyout;
+    private readonly ControlFlyout _controlFlyout;
+    private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
+    private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
+
+    private Bitmap? _frameCache;
     private Size _cacheSize;
-    private volatile string? _cropRatio = "4:3";
+    private volatile string? _cropRatio = "16:10";
     private bool _fillScreen = true;
     private bool _fullscreen;
+    private bool _channelOpen;
+    private bool _controlOpen;
+    private bool _subsActive;
     private FormBorderStyle _savedBorder;
     private Rectangle _savedBounds;
     private FormWindowState _savedState;
+    private BezelHit _hover = BezelHit.None;
+    private IReadOnlyList<string> _channels = Array.Empty<string>();
+    private string? _osdText;
+
     private readonly ToolStripMenuItem _fillItem = new("Fill CRT (crop bars)") { Checked = true };
     private readonly ToolStripMenuItem _fullItem = new("Fullscreen (F / double-click)");
-    private readonly ToolStripMenuItem _glowGrilleItem = new("Glowing grille dots (G)");
-    private bool _grilleGlowing;
-    private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
-    private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
-    private ControlId _hover = ControlId.None;
-    private ControlId _drag = ControlId.None;
-    private Point _dragStart;
-    private bool _dragMoved;
-    private float _dragStartVal;
-    private float _brightness = 1f, _colour = 1f, _contrast = 1f;
-    private int _volume = 80;
-    private int _channelIndex;
-    private IReadOnlyList<string> _channels = Array.Empty<string>();
-    private int _grilleScroll;
-    private int _grilleHoverRow = -1;
-    private string? _osdText;
+    private readonly ToolStripMenuItem _glowGrilleItem = new("Glowing raster dots (G)") { Checked = true };
 
     public new event Action? Closed;
     public event Action? PlayPauseRequested;
@@ -101,8 +80,8 @@ internal sealed class VideoWindow : Form
     public VideoWindow()
     {
         Text = "Roda deck";
-        ClientSize = new Size(1110, 740);   // matches the 3:2 studio front plate
-        MinimumSize = new Size(510, 340);
+        ClientSize = new Size(1060, 650);   // compact widescreen walnut TV (~75% pure video area)
+        MinimumSize = new Size(520, 330);
         StartPosition = FormStartPosition.CenterScreen;
         ShowIcon = false;
         DoubleBuffered = true;
@@ -110,56 +89,86 @@ internal sealed class VideoWindow : Form
         KeyPreview = true;
         BackColor = Color.FromArgb(46, 30, 19);
 
+        _channelFlyout = new ChannelFlyout(this);
+        _channelFlyout.TuneRequested += idx => TuneChannelRequested?.Invoke(idx);
+
+        _controlFlyout = new ControlFlyout(this);
+        _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
+        _controlFlyout.VolumeChanged += v => VolumeChanged?.Invoke(v);
+        _controlFlyout.MuteToggled += () => MuteRequested?.Invoke();
+
         var menu = new ContextMenuStrip();
         _fullItem.Click += (_, _) => ToggleFullscreen();
         _fillItem.Click += (_, _) => ToggleCrop();
         _glowGrilleItem.Click += (_, _) => ToggleGrilleStyle();
+        var chItem = new ToolStripMenuItem("Channels flyout");
+        chItem.Click += (_, _) => ToggleChannelFlyout();
+        var ctlItem = new ToolStripMenuItem("Controls flyout");
+        ctlItem.Click += (_, _) => ToggleControlFlyout();
         var subItem = new ToolStripMenuItem("Cycle subtitles");
         subItem.Click += (_, _) => SubtitlesRequested?.Invoke();
-        var resetPic = new ToolStripMenuItem("Reset picture (brightness / colour / contrast)");
-        resetPic.Click += (_, _) => ResetPicture();
+        var resetPic = new ToolStripMenuItem("Reset picture");
+        resetPic.Click += (_, _) => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); };
         var closeItem = new ToolStripMenuItem("Close TV");
         closeItem.Click += (_, _) => Close();
-        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
+        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, ctlItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
-        DoubleClick += (_, _) => { if (HitControl(PointToClient(Cursor.Position)) == ControlId.None) ToggleFullscreen(); };
+        DoubleClick += (_, _) => { if (HitBezel(PointToClient(Cursor.Position)) == BezelHit.None) ToggleFullscreen(); };
         _picture.DoubleClick += (_, _) => ToggleFullscreen();
         _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); _osdText = null; Invalidate(); };
         Controls.Add(_picture);
     }
 
-    public void SetChannelIndex(int index) => BeginInvoke(() =>
+    protected override bool ShowWithoutActivation => true;
+
+    protected override void OnHandleCreated(EventArgs e)
     {
-        if (_channelIndex == index) return;
-        _channelIndex = index;
-        KeepActiveInGrilleView();
-        Invalidate();
+        base.OnHandleCreated(e);
+        int dark = 1;
+        int captionColor = 0x001B293C;   // warm dark walnut (#3C291B)
+        int textColor = 0x00D4DCE6;      // warm soft cream (#E6DCD4)
+        _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, DwmwaTextColor, ref textColor, sizeof(int));
+    }
+
+    public void ShowPicture(bool wanted, bool raise) => BeginInvoke(() =>
+    {
+        if (wanted)
+        {
+            bool wasHidden = !Visible;
+            if (wasHidden) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (wasHidden || raise) RaiseToFront();
+            PositionFlyouts();
+        }
+        else if (Visible)
+        {
+            HideFlyouts();
+            Hide();
+        }
     });
+
+    public void SetChannelIndex(int index) => BeginInvoke(() => _channelFlyout.SetActive(index));
 
     public void SetChannels(IReadOnlyList<string> names, int index) => BeginInvoke(() =>
     {
         _channels = names;
-        _channelIndex = index;
-        KeepActiveInGrilleView();
+        _channelFlyout.UpdateData(names, index);
+        if (names.Count == 0 && _channelOpen) { _channelOpen = false; _channelFlyout.Hide(); }
         Invalidate();
     });
 
-    private void KeepActiveInGrilleView()
-    {
-        if (_channels.Count <= DotMatrix.VisibleRows) { _grilleScroll = 0; return; }
-        int maxTop = _channels.Count - DotMatrix.VisibleRows;
-        if (_channelIndex < _grilleScroll) _grilleScroll = _channelIndex;
-        else if (_channelIndex >= _grilleScroll + DotMatrix.VisibleRows) _grilleScroll = _channelIndex - DotMatrix.VisibleRows + 1;
-        _grilleScroll = Math.Clamp(_grilleScroll, 0, maxTop);
-    }
+    public void SetMuted(bool muted) => BeginInvoke(() => _controlFlyout.SetMuted(muted));
 
-    private RectangleF GrilleRect => new(
-        ClientSize.Width * GrilleX,
-        ClientSize.Height * GrilleY,
-        ClientSize.Width * GrilleW,
-        ClientSize.Height * GrilleH);
+    public void SetSubsActive(bool active) => BeginInvoke(() =>
+    {
+        if (_subsActive == active) return;
+        _subsActive = active;
+        Invalidate();
+    });
 
     public void ShowOsd(string text) => BeginInvoke(() =>
     {
@@ -169,214 +178,42 @@ internal sealed class VideoWindow : Form
         Invalidate();
     });
 
-    private void ResetPicture()
+    private void RaiseToFront()
     {
-        _brightness = _colour = _contrast = 1f;
-        PictureChanged?.Invoke(_brightness, _contrast, _colour);
-        ShowOsd("PICTURE RESET");
+        const uint flags = SwpNoMove | SwpNoSize | SwpNoActivate;
+        SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, flags);
+        SetWindowPos(Handle, HwndNoTopmost, 0, 0, 0, 0, flags);
     }
 
-    private ControlId HitControl(Point p)
+    private void HideFlyouts()
     {
-        if (_fullscreen || ClientSize.Width <= 0 || ClientSize.Height <= 0) return ControlId.None;
-        if (_channels.Count > 0 && GrilleRect.Contains(p)) return ControlId.SpeakerGrille;
-        float nx = p.X / (float)ClientSize.Width;
-        float ny = p.Y / (float)ClientSize.Height;
-        foreach (var h in Hotspots)
-        {
-            float dx = (nx - h.Cx) / h.Rx;
-            float dy = (ny - h.Cy) / h.Ry;
-            if (dx * dx + dy * dy <= 1.15f) return h.Id;
-        }
-        return ControlId.None;
+        if (_channelFlyout.Visible) _channelFlyout.Hide();
+        if (_controlFlyout.Visible) _controlFlyout.Hide();
     }
 
-    private RectangleF ControlRect(ControlId id)
+    private void ToggleChannelFlyout()
     {
-        foreach (var h in Hotspots)
-            if (h.Id == id)
-                return new RectangleF(
-                    (h.Cx - h.Rx) * ClientSize.Width,
-                    (h.Cy - h.Ry) * ClientSize.Height,
-                    h.Rx * 2 * ClientSize.Width,
-                    h.Ry * 2 * ClientSize.Height);
-        return RectangleF.Empty;
+        if (_fullscreen || _channels.Count == 0) return;
+        _channelOpen = !_channelOpen;
+        if (_channelOpen) { PositionFlyouts(); _channelFlyout.Show(); }
+        else _channelFlyout.Hide();
+        Invalidate();
     }
 
-    protected override void OnMouseMove(MouseEventArgs e)
+    private void ToggleControlFlyout()
     {
-        base.OnMouseMove(e);
-        if (_drag != ControlId.None)
-        {
-            int deltaY = _dragStart.Y - e.Y;
-            if (Math.Abs(deltaY) > 3) _dragMoved = true;
-            if (_dragMoved) AdjustDragged(deltaY / 120f);
-            return;
-        }
-        ControlId hit = HitControl(e.Location);
-        int nextRow = hit == ControlId.SpeakerGrille
-            ? DotMatrix.HitRow(GrilleRect, e.Y, Math.Min(DotMatrix.VisibleRows, Math.Max(0, _channels.Count - _grilleScroll)))
-            : -1;
-        if (hit != _hover || nextRow != _grilleHoverRow)
-        {
-            _hover = hit;
-            _grilleHoverRow = nextRow;
-            Cursor = hit is ControlId.Brightness or ControlId.Colour or ControlId.Contrast or ControlId.PullOnVol
-                ? Cursors.SizeNS
-                : hit != ControlId.None ? Cursors.Hand : Cursors.Default;
-            string tip = hit == ControlId.SpeakerGrille ? "Channel list (click to tune · scroll to browse)" : "";
-            foreach (var h in Hotspots) if (h.Id == hit) { tip = h.Tip; break; }
-            _tip.SetToolTip(this, tip);
-            Invalidate();
-        }
-    }
-
-    protected override void OnMouseLeave(EventArgs e)
-    {
-        base.OnMouseLeave(e);
-        if (_hover != ControlId.None || _grilleHoverRow >= 0)
-        {
-            _hover = ControlId.None;
-            _grilleHoverRow = -1;
-            Cursor = Cursors.Default;
-            Invalidate();
-        }
-    }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
-        ControlId hit = HitControl(e.Location);
-        if (hit == ControlId.None) return;
-
-        if (e.Clicks == 2 && hit is ControlId.Brightness or ControlId.Colour or ControlId.Contrast)
-        {
-            if (hit == ControlId.Brightness) _brightness = 1f;
-            else if (hit == ControlId.Colour) _colour = 1f;
-            else _contrast = 1f;
-            PictureChanged?.Invoke(_brightness, _contrast, _colour);
-            ShowOsd($"{hit.ToString().ToUpperInvariant()} 100%");
-            return;
-        }
-
-        if (hit is ControlId.Brightness or ControlId.Colour or ControlId.Contrast or ControlId.PullOnVol)
-        {
-            _drag = hit;
-            _dragStart = e.Location;
-            _dragMoved = false;
-            _dragStartVal = hit switch
-            {
-                ControlId.Brightness => _brightness,
-                ControlId.Colour => _colour,
-                ControlId.Contrast => _contrast,
-                _ => _volume / 100f,
-            };
-            Capture = true;
-            return;
-        }
-
-        if (hit == ControlId.SpeakerGrille)
-        {
-            int shown = Math.Min(DotMatrix.VisibleRows, Math.Max(0, _channels.Count - _grilleScroll));
-            int row = DotMatrix.HitRow(GrilleRect, e.Y, shown);
-            if (row >= 0) TuneChannelRequested?.Invoke(_grilleScroll + row);
-            return;
-        }
-        if (hit == ControlId.ColourTubeBar) { ToggleGrilleStyle(); return; }
-        if (hit == ControlId.ColorBadge) ToggleCrop();
-        else if (hit == ControlId.Subtitles) SubtitlesRequested?.Invoke();
-        else if (hit == ControlId.Headphones) MuteRequested?.Invoke();
-        else if (hit == ControlId.ChannelDial)
-        {
-            // Click left half of rotary dial = previous channel, right half = next channel
-            float cx = ControlRect(ControlId.ChannelDial).Left + ControlRect(ControlId.ChannelDial).Width / 2f;
-            StepChannelRequested?.Invoke(e.X < cx ? -1 : 1);
-        }
-    }
-
-    protected override void OnMouseUp(MouseEventArgs e)
-    {
-        base.OnMouseUp(e);
-        if (_drag == ControlId.None) return;
-        ControlId was = _drag;
-        bool moved = _dragMoved;
-        _drag = ControlId.None;
-        Capture = false;
-        // Clicking PULL ON/VOL without dragging powers off the TV
-        if (was == ControlId.PullOnVol && !moved) Close();
-    }
-
-    protected override void OnMouseWheel(MouseEventArgs e)
-    {
-        base.OnMouseWheel(e);
-        int dir = e.Delta > 0 ? 1 : -1;
-        ControlId hit = HitControl(e.Location);
-        switch (hit)
-        {
-            case ControlId.SpeakerGrille:
-                if (_channels.Count > DotMatrix.VisibleRows)
-                {
-                    _grilleScroll = Math.Clamp(_grilleScroll - dir * 2, 0, _channels.Count - DotMatrix.VisibleRows);
-                    Invalidate();
-                }
-                break;
-            case ControlId.ChannelDial:
-                StepChannelRequested?.Invoke(dir);
-                break;
-            case ControlId.Brightness:
-                _brightness = Math.Clamp(_brightness + dir * 0.08f, 0.4f, 1.8f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd($"BRIGHT {(int)Math.Round(_brightness * 100)}%");
-                break;
-            case ControlId.Colour:
-                _colour = Math.Clamp(_colour + dir * 0.12f, 0f, 2f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd(_colour <= 0.02f ? "B&W MODE" : $"COLOUR {(int)Math.Round(_colour * 100)}%");
-                break;
-            case ControlId.Contrast:
-                _contrast = Math.Clamp(_contrast + dir * 0.08f, 0.4f, 1.8f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd($"CONTRAST {(int)Math.Round(_contrast * 100)}%");
-                break;
-            case ControlId.PullOnVol:
-                _volume = Math.Clamp(_volume + dir * 5, 0, 100);
-                VolumeChanged?.Invoke(_volume);
-                break;
-        }
-    }
-
-    private void AdjustDragged(float delta)
-    {
-        switch (_drag)
-        {
-            case ControlId.Brightness:
-                _brightness = Math.Clamp(_dragStartVal + delta, 0.4f, 1.8f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd($"BRIGHT {(int)Math.Round(_brightness * 100)}%");
-                break;
-            case ControlId.Colour:
-                _colour = Math.Clamp(_dragStartVal + delta * 1.4f, 0f, 2f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd(_colour <= 0.02f ? "B&W MODE" : $"COLOUR {(int)Math.Round(_colour * 100)}%");
-                break;
-            case ControlId.Contrast:
-                _contrast = Math.Clamp(_dragStartVal + delta, 0.4f, 1.8f);
-                PictureChanged?.Invoke(_brightness, _contrast, _colour);
-                ShowOsd($"CONTRAST {(int)Math.Round(_contrast * 100)}%");
-                break;
-            case ControlId.PullOnVol:
-                _volume = Math.Clamp((int)Math.Round((_dragStartVal + delta) * 100), 0, 100);
-                VolumeChanged?.Invoke(_volume);
-                break;
-        }
+        if (_fullscreen) return;
+        _controlOpen = !_controlOpen;
+        if (_controlOpen) { PositionFlyouts(); _controlFlyout.Show(); }
+        else _controlFlyout.Hide();
+        Invalidate();
     }
 
     private void ToggleGrilleStyle()
     {
-        _grilleGlowing = !_grilleGlowing;
-        _glowGrilleItem.Checked = _grilleGlowing;
-        ShowOsd(_grilleGlowing ? "GRILLE: GLOW DOTS" : "GRILLE: BLACK DOTS");
+        _channelFlyout.Glowing = !_channelFlyout.Glowing;
+        _glowGrilleItem.Checked = _channelFlyout.Glowing;
+        ShowOsd(_channelFlyout.Glowing ? "RASTER: GLOW" : "RASTER: BLACK");
     }
 
     private void ToggleCrop()
@@ -389,11 +226,7 @@ internal sealed class VideoWindow : Form
 
     private void UpdateCrop()
     {
-        if (_fullscreen || !_fillScreen)
-        {
-            _cropRatio = null;
-            return;
-        }
+        if (_fullscreen || !_fillScreen) { _cropRatio = null; return; }
         Rectangle screen = ScreenBounds;
         _cropRatio = $"{screen.Width}:{screen.Height}";
     }
@@ -409,6 +242,7 @@ internal sealed class VideoWindow : Form
         }
         else
         {
+            HideFlyouts();
             _savedBorder = FormBorderStyle;
             _savedState = WindowState;
             _savedBounds = Bounds;
@@ -419,12 +253,45 @@ internal sealed class VideoWindow : Form
         }
         _fullItem.Checked = _fullscreen;
         PerformLayout();
+        PositionFlyouts();
         Invalidate();
+    }
+
+    private void PositionFlyouts()
+    {
+        if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) { HideFlyouts(); return; }
+        Rectangle screen = ScreenBounds;
+        Point origin = PointToScreen(Point.Empty);
+
+        // Tall vertical channel raster flyout floating cleanly inside the right edge of the CRT
+        int chW = Math.Clamp(ClientSize.Width / 5, 168, 224);
+        int chH = Math.Max(180, screen.Height - 16);
+        _channelFlyout.Bounds = new Rectangle(
+            origin.X + screen.Right - chW - 4,
+            origin.Y + screen.Top + 8,
+            chW, chH);
+        if (_channelOpen && _channels.Count > 0 && !_channelFlyout.Visible) _channelFlyout.Show();
+
+        // Compact 4-slider vertical control flyout floating cleanly above the bottom-left CONTROLS tab
+        _controlFlyout.Location = new Point(
+            origin.X + screen.Left + 6,
+            origin.Y + screen.Bottom - _controlFlyout.Height - 6);
+        if (_controlOpen && !_controlFlyout.Visible) _controlFlyout.Show();
+    }
+
+    protected override void OnMove(EventArgs e)
+    {
+        base.OnMove(e);
+        PositionFlyouts();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.Escape && _fullscreen) { ToggleFullscreen(); e.Handled = true; }
+        if (e.KeyCode == Keys.Escape)
+        {
+            if (_channelOpen || _controlOpen) { _channelOpen = _controlOpen = false; HideFlyouts(); Invalidate(); e.Handled = true; }
+            else if (_fullscreen) { ToggleFullscreen(); e.Handled = true; }
+        }
         else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
         else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
@@ -432,48 +299,12 @@ internal sealed class VideoWindow : Form
         base.OnKeyDown(e);
     }
 
-    protected override bool ShowWithoutActivation => true;
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        // Match the Windows 11 title bar to the walnut wood cabinet (silently ignored on older Windows).
-        int dark = 1;
-        int captionColor = 0x001B293C;   // COLORREF 0x00BBGGRR for warm dark walnut (#3C291B)
-        int textColor = 0x00D4DCE6;      // warm soft cream (#E6DCD4)
-        _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
-        _ = DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
-        _ = DwmSetWindowAttribute(Handle, DwmwaTextColor, ref textColor, sizeof(int));
-    }
-
-    public void ShowPicture(bool wanted, bool raise) => BeginInvoke(() =>
-    {
-        if (wanted)
-        {
-            bool wasHidden = !Visible;
-            if (wasHidden) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (wasHidden || raise) RaiseToFront();
-        }
-        else if (Visible)
-        {
-            Hide();
-        }
-    });
-
-    /// <summary>Surfaces the TV cabinet above background/maximized windows without stealing keyboard focus or staying pinned on top.</summary>
-    private void RaiseToFront()
-    {
-        const uint flags = SwpNoMove | SwpNoSize | SwpNoActivate;
-        SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, flags);
-        SetWindowPos(Handle, HwndNoTopmost, 0, 0, 0, 0, flags);
-    }
-
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
+            HideFlyouts();
             Hide();
             Closed?.Invoke();
         }
@@ -484,18 +315,115 @@ internal sealed class VideoWindow : Form
     {
         if (disposing)
         {
-            _scaledCache?.Dispose();
+            _frameCache?.Dispose();
+            _channelFlyout.Dispose();
+            _controlFlyout.Dispose();
             _tip.Dispose();
             _osdTimer.Dispose();
         }
         base.Dispose(disposing);
     }
 
-    private Rectangle ScreenBounds => new(
-        (int)Math.Round(ClientSize.Width * ScreenX),
-        (int)Math.Round(ClientSize.Height * ScreenY),
-        Math.Max(16, (int)Math.Round(ClientSize.Width * ScreenW)),
-        Math.Max(16, (int)Math.Round(ClientSize.Height * ScreenH)));
+    private Rectangle HousingBounds => new(
+        WoodPad + ChromePad,
+        WoodPad + ChromePad,
+        Math.Max(60, ClientSize.Width - (WoodPad + ChromePad) * 2),
+        Math.Max(60, ClientSize.Height - (WoodPad + ChromePad) * 2));
+
+    private Rectangle ScreenBounds
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            return new Rectangle(
+                h.Left + RimLeft,
+                h.Top + RimTop,
+                Math.Max(40, h.Width - RimLeft - RimRight),
+                Math.Max(40, h.Height - RimTop - RimBottom));
+        }
+    }
+
+    private RectangleF ChannelTabRect
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            float tabH = 54f;
+            return new RectangleF(h.Right - RimRight + 2, h.Top + (h.Height - RimBottom - tabH) / 2f, RimRight - 3, tabH);
+        }
+    }
+
+    private RectangleF ControlsTabRect
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 82, RimBottom - 7);
+        }
+    }
+
+    private RectangleF SubToggleRect
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            return new RectangleF(h.Right - RimRight - 52, h.Bottom - RimBottom + 4, 52, RimBottom - 7);
+        }
+    }
+
+    private BezelHit HitBezel(Point p)
+    {
+        if (_fullscreen) return BezelHit.None;
+        if (_channels.Count > 0 && ChannelTabRect.Contains(p)) return BezelHit.ChannelTab;
+        if (ControlsTabRect.Contains(p)) return BezelHit.ControlsTab;
+        if (SubToggleRect.Contains(p)) return BezelHit.SubToggle;
+        return BezelHit.None;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        BezelHit hit = HitBezel(e.Location);
+        if (hit != _hover)
+        {
+            _hover = hit;
+            Cursor = hit != BezelHit.None ? Cursors.Hand : Cursors.Default;
+            string tip = hit switch
+            {
+                BezelHit.ChannelTab => "Channels flyout (click to show / hide)",
+                BezelHit.ControlsTab => "Picture & volume sliders (click to show / hide)",
+                BezelHit.SubToggle => "Subtitles (click to cycle tracks)",
+                _ => "",
+            };
+            _tip.SetToolTip(this, tip);
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hover != BezelHit.None) { _hover = BezelHit.None; Cursor = Cursors.Default; Invalidate(); }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        switch (HitBezel(e.Location))
+        {
+            case BezelHit.ChannelTab: ToggleChannelFlyout(); break;
+            case BezelHit.ControlsTab: ToggleControlFlyout(); break;
+            case BezelHit.SubToggle: SubtitlesRequested?.Invoke(); break;
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (HitBezel(e.Location) == BezelHit.ChannelTab && _channels.Count > 0)
+            StepChannelRequested?.Invoke(e.Delta > 0 ? 1 : -1);
+    }
 
     protected override void OnLayout(LayoutEventArgs e)
     {
@@ -512,86 +440,139 @@ internal sealed class VideoWindow : Form
         Rectangle screen = ScreenBounds;
         _picture.Bounds = screen;
         UpdateCrop();
-        using GraphicsPath round = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), Math.Max(6f, screen.Height * ScreenCornerFrac));
+        using GraphicsPath round = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), Math.Max(8f, screen.Height * ScreenCornerFrac));
         _picture.Region?.Dispose();
         _picture.Region = new Region(round);
+        PositionFlyouts();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (_fullscreen)
+        if (_fullscreen) { e.Graphics.Clear(Color.Black); return; }
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+
+        if (_frameCache == null || _cacheSize != ClientSize)
         {
-            e.Graphics.Clear(Color.Black);
-            return;
-        }
-        if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || FrontPlate == null) return;
-        if (_scaledCache == null || _cacheSize != ClientSize)
-        {
-            _scaledCache?.Dispose();
+            _frameCache?.Dispose();
             _cacheSize = ClientSize;
-            _scaledCache = new Bitmap(ClientSize.Width, ClientSize.Height);
-            using Graphics g = Graphics.FromImage(_scaledCache);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SmoothingMode = SmoothingMode.HighQuality;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.DrawImage(FrontPlate, new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+            _frameCache = RenderCabinetFrame(ClientSize);
         }
-        e.Graphics.DrawImageUnscaled(_scaledCache, 0, 0);
+        e.Graphics.DrawImageUnscaled(_frameCache, 0, 0);
 
-        // Round-dot raster channel listing shining through the perforated speaker grille
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        // Right bezel '<' / '>' channel flyout tab (only shown when channels/tracks exist)
         if (_channels.Count > 0)
-            DotMatrix.Draw(e.Graphics, GrilleRect, _channels, _channelIndex, _grilleScroll, _grilleHoverRow, _hover == ControlId.SpeakerGrille, _grilleGlowing);
-
-        // Rotate the physical rotary channel dial graphic cleanly to match the active channel (30 deg per click)
-        if (_channelIndex % 12 != 0)
         {
-            RectangleF dialRect = ControlRect(ControlId.ChannelDial);
-            float cx = dialRect.Left + dialRect.Width / 2f;
-            float cy = dialRect.Top + dialRect.Height / 2f;
-            float rad = Math.Min(dialRect.Width, dialRect.Height) * 0.47f;
-            var state = e.Graphics.Save();
-            using var clip = new GraphicsPath();
-            clip.AddEllipse(cx - rad, cy - rad, rad * 2, rad * 2);
-            e.Graphics.SetClip(clip);
-            e.Graphics.SmoothingMode = SmoothingMode.HighQuality;
-            e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            e.Graphics.TranslateTransform(cx, cy);
-            e.Graphics.RotateTransform((_channelIndex % 12) * 30f);
-            e.Graphics.TranslateTransform(-cx, -cy);
-            e.Graphics.DrawImageUnscaled(_scaledCache, 0, 0);
-            e.Graphics.Restore(state);
+            RectangleF tr = ChannelTabRect;
+            DrawBezelPill(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
         }
 
-        // Subtle chrome hover highlight ring on the hovered cabinet control
-        if (_hover != ControlId.None && _hover != ControlId.SpeakerGrille)
-        {
-            RectangleF hr = ControlRect(_hover);
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var pen = new Pen(Color.FromArgb(140, 240, 232, 210), 1.6f);
-            if (_hover == ControlId.ColorBadge || _hover == ControlId.Headphones || _hover == ControlId.ColourTubeBar)
-                e.Graphics.DrawRectangle(pen, hr.X, hr.Y, hr.Width, hr.Height);
-            else
-                e.Graphics.DrawEllipse(pen, hr);
-        }
+        // Bottom-left CONTROLS vertical-slider flyout tab
+        DrawBezelPill(g, ControlsTabRect, "CONTROLS", _hover == BezelHit.ControlsTab, _controlOpen);
 
-        // Flicker-free vintage status readout in the dark bottom bezel strip (never fights libVLC's HWND)
+        // Bottom-right direct SUB toggle pill
+        DrawBezelPill(g, SubToggleRect, "SUB", _hover == BezelHit.SubToggle, _subsActive);
+
+        // Transient OSD readout on bottom rim (to the right of CONTROLS, never fighting libVLC's HWND)
         if (!string.IsNullOrEmpty(_osdText))
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            float fontSize = Math.Clamp(ClientSize.Height * 0.018f, 9f, 14f);
-            using var font = new Font("Consolas", fontSize, FontStyle.Bold);
-            SizeF sz = e.Graphics.MeasureString(_osdText, font);
-            float x = ClientSize.Width * 0.44f - sz.Width / 2f;
-            float y = ClientSize.Height * 0.898f - sz.Height / 2f;
-            using var bg = new SolidBrush(Color.FromArgb(215, 16, 20, 24));
-            using var border = new Pen(Color.FromArgb(140, 108, 224, 248), 1f);
-            using var fg = new SolidBrush(Color.FromArgb(255, 168, 244, 255));
-            var pill = new RectangleF(x - 8, y - 3, sz.Width + 16, sz.Height + 6);
-            using GraphicsPath pillPath = Rounded(pill, 4f);
-            e.Graphics.FillPath(bg, pillPath);
-            e.Graphics.DrawPath(border, pillPath);
-            e.Graphics.DrawString(_osdText, font, fg, x, y);
+            using var font = new Font("Consolas", 8.5f, FontStyle.Bold);
+            SizeF sz = g.MeasureString(_osdText, font);
+            RectangleF cTab = ControlsTabRect;
+            float x = cTab.Right + 10;
+            float y = cTab.Top + (cTab.Height - sz.Height) / 2f;
+            using var fg = new SolidBrush(Color.FromArgb(255, 156, 242, 255));
+            g.DrawString(_osdText, font, fg, x, y);
         }
+    }
+
+    private static void DrawBezelPill(Graphics g, RectangleF r, string text, bool hover, bool active)
+    {
+        Color bg = active ? Color.FromArgb(170, 26, 78, 96) : hover ? Color.FromArgb(160, 48, 56, 64) : Color.FromArgb(135, 22, 25, 29);
+        Color bd = active ? Color.FromArgb(220, 108, 228, 250) : hover ? Color.FromArgb(180, 195, 205, 210) : Color.FromArgb(100, 130, 134, 138);
+        Color fg = active ? Color.FromArgb(255, 220, 252, 255) : hover ? Color.White : Color.FromArgb(215, 214, 206);
+        using GraphicsPath p = Rounded(r, 3f);
+        using (var b = new SolidBrush(bg)) g.FillPath(b, p);
+        using (var pen = new Pen(bd, 1f)) g.DrawPath(pen, p);
+        using var font = new Font("Segoe UI", text.Length == 1 ? 9.5f : 7.8f, FontStyle.Bold);
+        SizeF sz = g.MeasureString(text, font);
+        using var tb = new SolidBrush(fg);
+        g.DrawString(text, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
+    }
+
+    /// <summary>Builds the photorealistic walnut-and-chrome cabinet frame by 9-slicing the authentic outer walnut wood
+    /// and chrome trim from Assets/tv-front.jpg, framing the expanded dark CRT housing + centered | R O D A | badge.</summary>
+    private Bitmap RenderCabinetFrame(Size sz)
+    {
+        var bmp = new Bitmap(sz.Width, sz.Height);
+        using Graphics g = Graphics.FromImage(bmp);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.SmoothingMode = SmoothingMode.HighQuality;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+        // 1. Real oiled American walnut wood perimeter + outer chrome frame 9-sliced from Assets/tv-front.jpg
+        if (FrontPlate != null)
+        {
+            int fw = FrontPlate.Width, fh = FrontPlate.Height;
+            int srcEdge = 58; // captures full walnut wood + outer chrome bezel of tv-front.jpg
+            int dstEdge = WoodPad + ChromePad + 2;
+            // Four mitered corners
+            g.DrawImage(FrontPlate, new Rectangle(0, 0, dstEdge, dstEdge), new Rectangle(0, 0, srcEdge, srcEdge), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, 0, dstEdge, dstEdge), new Rectangle(fw - srcEdge, 0, srcEdge, srcEdge), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(0, sz.Height - dstEdge, dstEdge, dstEdge), new Rectangle(0, fh - srcEdge, srcEdge, srcEdge), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, sz.Height - dstEdge, dstEdge, dstEdge), new Rectangle(fw - srcEdge, fh - srcEdge, srcEdge, srcEdge), GraphicsUnit.Pixel);
+            // Four stretched straight wood+chrome strips
+            g.DrawImage(FrontPlate, new Rectangle(dstEdge, 0, sz.Width - dstEdge * 2, dstEdge), new Rectangle(srcEdge, 0, fw - srcEdge * 2, srcEdge), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(dstEdge, sz.Height - dstEdge, sz.Width - dstEdge * 2, dstEdge), new Rectangle(srcEdge, fh - srcEdge, fw - srcEdge * 2, srcEdge), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(0, dstEdge, dstEdge, sz.Height - dstEdge * 2), new Rectangle(0, srcEdge, srcEdge, fh - srcEdge * 2), GraphicsUnit.Pixel);
+            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, dstEdge, dstEdge, sz.Height - dstEdge * 2), new Rectangle(fw - srcEdge, srcEdge, srcEdge, fh - srcEdge * 2), GraphicsUnit.Pixel);
+        }
+        else
+        {
+            g.Clear(Color.FromArgb(72, 42, 22));
+        }
+
+        // 2. Crisp brushed-chrome outer rectangular trim framing the expanded CRT housing
+        var outerChrome = new Rectangle(WoodPad, WoodPad, sz.Width - WoodPad * 2, sz.Height - WoodPad * 2);
+        using (var chromeBrush = new LinearGradientBrush(outerChrome, Color.FromArgb(244, 243, 238), Color.FromArgb(146, 144, 138), 90f))
+            g.FillRectangle(chromeBrush, outerChrome);
+        using (var chromeRim = new Pen(Color.FromArgb(70, 68, 62), 1f))
+            g.DrawRectangle(chromeRim, outerChrome);
+
+        // 3. Dark satin CRT housing filling the entire outer chrome frame
+        Rectangle h = HousingBounds;
+        using (var housingBrush = new LinearGradientBrush(h, Color.FromArgb(30, 32, 35), Color.FromArgb(14, 16, 18), 90f))
+            g.FillRectangle(housingBrush, h);
+        using (var innerBevel = new Pen(Color.FromArgb(75, 255, 255, 255), 1f))
+            g.DrawRectangle(innerBevel, h.X + 0.5f, h.Y + 0.5f, h.Width - 1f, h.Height - 1f);
+
+        // 4. Subtle sculpted CRT recessed lip around the curved video opening
+        Rectangle screen = ScreenBounds;
+        var recess = new RectangleF(screen.X - 3, screen.Y - 3, screen.Width + 6, screen.Height + 6);
+        using (GraphicsPath recPath = Rounded(recess, Math.Max(9f, screen.Height * ScreenCornerFrac + 2f)))
+        {
+            using var recFill = new SolidBrush(Color.FromArgb(8, 10, 12));
+            using var recEdge = new Pen(Color.FromArgb(55, 220, 224, 228), 1.1f);
+            g.FillPath(recFill, recPath);
+            g.DrawPath(recEdge, recPath);
+        }
+
+        // 5. Centered vintage | R O D A | silver nameplate on the slim lower bezel rim
+        using (var badgeFont = new Font("Segoe UI", 9.5f, FontStyle.Bold))
+        {
+            const string badge = "|  R O D A  |";
+            SizeF bs = g.MeasureString(badge, badgeFont);
+            float bx = h.Left + (h.Width - bs.Width) / 2f;
+            float by = h.Bottom - RimBottom + (RimBottom - bs.Height) / 2f + 1f;
+            using var shadow = new SolidBrush(Color.FromArgb(170, 0, 0, 0));
+            using var ink = new SolidBrush(Color.FromArgb(228, 224, 214));
+            g.DrawString(badge, badgeFont, shadow, bx + 0.8f, by + 0.8f);
+            g.DrawString(badge, badgeFont, ink, bx, by);
+        }
+
+        return bmp;
     }
 
     private static Bitmap? LoadPlate()
@@ -599,7 +580,7 @@ internal sealed class VideoWindow : Form
         using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Fruor.Assets.tv-front.jpg");
         if (stream == null) return null;
         using var loaded = new Bitmap(stream);
-        return new Bitmap(loaded);   // detached copy so the resource stream can close cleanly
+        return new Bitmap(loaded);
     }
 
     private static GraphicsPath Rounded(RectangleF r, float radius)

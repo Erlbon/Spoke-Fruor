@@ -14,6 +14,8 @@ internal sealed class Player
     private readonly Func<string?> _cropRatio;
     private readonly Action<int>? _channelChanged;
     private readonly Action<IReadOnlyList<string>, int>? _channelsLoaded;
+    private readonly Action<bool>? _muteChanged;
+    private readonly Action<bool>? _subsChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private nint _vlc, _player;
@@ -27,7 +29,8 @@ internal sealed class Player
     private string _last = "";
 
     public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write,
-        Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null, Action<string>? osd = null)
+        Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null,
+        Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null)
     {
         _window = window;
         _video = video;
@@ -36,6 +39,8 @@ internal sealed class Player
         _channelChanged = channelChanged;
         _channelsLoaded = channelsLoaded;
         _osd = osd;
+        _muteChanged = muteChanged;
+        _subsChanged = subsChanged;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -132,11 +137,13 @@ internal sealed class Player
                 vol = Math.Clamp(vol, 0, 100);
                 LibVlc.libvlc_audio_set_mute(_player, vol == 0 ? 1 : 0);
                 if (vol > 0) LibVlc.libvlc_audio_set_volume(_player, vol);
+                _muteChanged?.Invoke(vol == 0);
                 _osd?.Invoke(vol == 0 ? "MUTED" : $"VOL {vol}%");
                 break;
             case "mute":
                 int nextMute = LibVlc.libvlc_audio_get_mute(_player) == 0 ? 1 : 0;
                 LibVlc.libvlc_audio_set_mute(_player, nextMute);
+                _muteChanged?.Invoke(nextMute != 0);
                 _osd?.Invoke(nextMute != 0 ? "MUTED" : "SOUND ON");
                 break;
             case "subtitles":
@@ -164,11 +171,12 @@ internal sealed class Player
     private void CycleSubtitles()
     {
         var tracks = LibVlc.SubtitleTracks(_player);
-        if (tracks.Count == 0) { _osd?.Invoke("NO SUBTITLES"); return; }
+        if (tracks.Count == 0) { _subsChanged?.Invoke(false); _osd?.Invoke("NO SUBS"); return; }
         int cur = LibVlc.libvlc_video_get_spu(_player);
         int pos = tracks.FindIndex(t => t.Id == cur);
         var next = tracks[(pos + 1) % tracks.Count];
         LibVlc.libvlc_video_set_spu(_player, next.Id);
+        _subsChanged?.Invoke(next.Id >= 0);
         _osd?.Invoke(next.Id < 0 ? "SUBS OFF" : $"SUB: {next.Name}");
     }
 

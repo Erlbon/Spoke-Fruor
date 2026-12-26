@@ -59,12 +59,12 @@ internal static class DotMatrix
     };
 
     public const int VisibleRows = 8;
-    public const int CharsPerRow = 11;
+    public const int CharsPerRow = 12;
 
-    /// <summary>Draws a round-dot raster channel listing inside the perforated speaker grille: either glowing phosphor
-    /// LED dots over smoked glass, or vintage 1968 black perforation dots directly on the brushed-silver grille.</summary>
+    /// <summary>Draws a round-dot raster channel listing: either glowing phosphor LED dots over smoked dark glass,
+    /// or matte black perforation dots over brushed silver. Supports dynamic row counts for tall vertical flyouts.</summary>
     public static void Draw(Graphics g, RectangleF area, IReadOnlyList<string> channels, int activeIndex,
-        int scrollTop, int hoveredRow, bool emphasized, bool glowing)
+        int scrollTop, int hoveredRow, bool emphasized, bool glowing, int visibleRows = VisibleRows)
     {
         if (channels.Count == 0 || area.Width < 30 || area.Height < 50) return;
 
@@ -72,7 +72,6 @@ internal static class DotMatrix
 
         if (glowing)
         {
-            // Smoked recessed backing behind the speaker perforations so glowing phosphor dots pop crisply
             int backAlpha = emphasized ? 198 : 162;
             using var back = new SolidBrush(Color.FromArgb(backAlpha, 10, 14, 18));
             using var rim = new Pen(Color.FromArgb(emphasized ? 140 : 80, 92, 180, 210), 1f);
@@ -81,28 +80,27 @@ internal static class DotMatrix
         }
         else
         {
-            // Subtle brushed-silver matte wash that preserves the bright metal grille while quieting busy holes under text
-            int washAlpha = emphasized ? 148 : 126;
+            int washAlpha = emphasized ? 225 : 190;
             using var wash = new SolidBrush(Color.FromArgb(washAlpha, 222, 221, 216));
             g.FillRectangle(wash, area);
         }
 
-        // Virtual dot matrix: 66 cols (11 chars * 6) x 92 rows (header + divider + 8 channel rows * 9 + footer)
+        // Virtual dot matrix: 72 cols (12 chars * 6) x (20 + visibleRows * 9) rows
         const int cols = CharsPerRow * 6;
-        const int totalRows = 92;
+        int totalRows = 20 + visibleRows * 9;
         float padX = area.Width * 0.045f;
-        float padY = area.Height * 0.032f;
+        float padY = area.Height * 0.025f;
         float pitchX = (area.Width - padX * 2) / cols;
         float pitchY = (area.Height - padY * 2) / totalRows;
         float pitch = Math.Min(pitchX, pitchY);
         float originX = area.X + (area.Width - pitch * cols) / 2f;
         float originY = area.Y + (area.Height - pitch * totalRows) / 2f;
-        float dotR = Math.Max(0.70f, pitch * (glowing ? 0.37f : 0.41f));
+        float dotR = Math.Max(0.70f, pitch * (glowing ? 0.38f : 0.41f));
         float glowR = dotR * 1.95f;
 
         using var dimDot = new SolidBrush(Color.FromArgb(46, 36, 62, 74));
         using var headerCore = new SolidBrush(glowing
-            ? Color.FromArgb(emphasized ? 225 : 185, 98, 224, 248)
+            ? Color.FromArgb(emphasized ? 230 : 185, 98, 224, 248)
             : Color.FromArgb(235, 26, 28, 30));
         using var headerGlow = new SolidBrush(Color.FromArgb(emphasized ? 55 : 34, 60, 200, 240));
         using var dividerCore = new SolidBrush(glowing
@@ -117,7 +115,7 @@ internal static class DotMatrix
             : Color.FromArgb(255, 5, 6, 7));
         using var hoverGlow = new SolidBrush(Color.FromArgb(75, 110, 232, 255));
         using var normalCore = new SolidBrush(glowing
-            ? Color.FromArgb(emphasized ? 215 : 175, 86, 214, 242)
+            ? Color.FromArgb(emphasized ? 218 : 175, 86, 214, 242)
             : Color.FromArgb(235, 24, 26, 28));
         using var normalGlow = new SolidBrush(Color.FromArgb(emphasized ? 48 : 30, 45, 185, 225));
 
@@ -150,7 +148,6 @@ internal static class DotMatrix
 
         if (glowing)
         {
-            // Subtle perforated grid dots across the dark smoked matrix
             for (int r = 0; r < totalRows; r += 2)
                 for (int c = 0; c < cols; c += 2)
                     g.FillEllipse(dimDot, originX + (c + 0.5f) * pitch - dotR * 0.7f, originY + (r + 0.5f) * pitch - dotR * 0.7f, dotR * 1.4f, dotR * 1.4f);
@@ -165,8 +162,8 @@ internal static class DotMatrix
         for (int c = 0; c < cols; c += 2)
             PlotDot(c, 10, dividerCore, headerGlow);
 
-        // 8 scrollable channel rows
-        int shown = Math.Min(VisibleRows, channels.Count - scrollTop);
+        // Scrollable channel rows
+        int shown = Math.Min(visibleRows, channels.Count - scrollTop);
         for (int row = 0; row < shown; row++)
         {
             int idx = scrollTop + row;
@@ -188,17 +185,18 @@ internal static class DotMatrix
                 isActive ? activeGlow : isHover ? hoverGlow : normalGlow);
         }
 
-        // Subtle scroll chevrons at bottom when list overflows
-        if (scrollTop > 0) DrawText("    ^", 85, headerCore, headerGlow);
-        if (scrollTop + VisibleRows < channels.Count) DrawText("      v", 85, headerCore, headerGlow);
+        int footerRow = 13 + visibleRows * 9;
+        if (scrollTop > 0) DrawText("    ^", footerRow, headerCore, headerGlow);
+        if (scrollTop + visibleRows < channels.Count) DrawText("      v", footerRow, headerCore, headerGlow);
     }
 
-    /// <summary>Maps a client Y position inside the grille area to a visible channel row (0..VisibleRows-1), or -1.</summary>
-    public static int HitRow(RectangleF area, float y, int shownCount)
+    /// <summary>Maps a client Y position inside the matrix area to a visible channel row (0..visibleRows-1), or -1.</summary>
+    public static int HitRow(RectangleF area, float y, int shownCount, int visibleRows = VisibleRows)
     {
         if (shownCount <= 0 || area.Height <= 0) return -1;
-        const int cols = CharsPerRow * 6, totalRows = 92;
-        float padX = area.Width * 0.045f, padY = area.Height * 0.032f;
+        const int cols = CharsPerRow * 6;
+        int totalRows = 20 + visibleRows * 9;
+        float padX = area.Width * 0.045f, padY = area.Height * 0.025f;
         float pitch = Math.Min((area.Width - padX * 2) / cols, (area.Height - padY * 2) / totalRows);
         float originY = area.Y + (area.Height - pitch * totalRows) / 2f;
         int dotRow = (int)Math.Floor((y - originY) / pitch);
