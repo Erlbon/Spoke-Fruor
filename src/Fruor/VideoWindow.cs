@@ -360,7 +360,7 @@ internal sealed class VideoWindow : Form
         get
         {
             Rectangle h = HousingBounds;
-            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 82, RimBottom - 7);
+            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 108, RimBottom - 7);
         }
     }
 
@@ -369,7 +369,7 @@ internal sealed class VideoWindow : Form
         get
         {
             Rectangle h = HousingBounds;
-            return new RectangleF(h.Right - RimRight - 52, h.Bottom - RimBottom + 4, 52, RimBottom - 7);
+            return new RectangleF(h.Right - RimRight - 64, h.Bottom - RimBottom + 4, 64, RimBottom - 7);
         }
     }
 

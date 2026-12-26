@@ -118,17 +118,26 @@ internal abstract class LayeredFlyout : Form
             using var wash = new SolidBrush(active ? Color.FromArgb(85, 34, 118, 145) : Color.FromArgb(65, 255, 255, 255));
             g.FillRectangle(wash, r.X + 2, r.Y + 1, r.Width - 4, r.Height - 2);
         }
-        Color barCol = active ? Color.FromArgb(240, 112, 232, 252) : hover ? Color.FromArgb(220, 235, 240, 244) : Color.FromArgb(135, 178, 174, 164);
-        Color txtCol = active ? Color.FromArgb(255, 224, 252, 255) : hover ? Color.White : Color.FromArgb(232, 228, 218);
-        using (var pen = new Pen(barCol, 1.2f))
+        Color barCol = active ? Color.FromArgb(245, 112, 232, 252) : hover ? Color.FromArgb(230, 235, 240, 244) : Color.FromArgb(165, 198, 194, 184);
+        Color txtCol = active ? Color.FromArgb(255, 224, 252, 255) : hover ? Color.White : Color.FromArgb(242, 238, 228);
+        float y0 = r.Y + 3, y1 = r.Bottom - 3;
+        using (var shPen = new Pen(Color.FromArgb(170, 0, 0, 0), 1.4f))
         {
-            float y0 = r.Y + 3, y1 = r.Bottom - 3;
+            g.DrawLine(shPen, r.X + 2.8f, y0 + 0.8f, r.X + 2.8f, y1 + 0.8f);
+            g.DrawLine(shPen, r.Right - 1.2f, y0 + 0.8f, r.Right - 1.2f, y1 + 0.8f);
+        }
+        using (var pen = new Pen(barCol, 1.3f))
+        {
             g.DrawLine(pen, r.X + 2, y0, r.X + 2, y1);
             g.DrawLine(pen, r.Right - 2, y0, r.Right - 2, y1);
         }
         SizeF sz = g.MeasureString(text, font);
+        float tx = r.X + (r.Width - sz.Width) / 2f;
+        float ty = r.Y + (r.Height - sz.Height) / 2f;
+        using (var sh = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
+            g.DrawString(text, font, sh, tx + 0.8f, ty + 0.8f);
         using var tb = new SolidBrush(txtCol);
-        g.DrawString(text, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
+        g.DrawString(text, font, tb, tx, ty);
     }
 }
 
@@ -260,7 +269,7 @@ internal sealed class ControlFlyout : LayeredFlyout
 
     public ControlFlyout(Form owner) : base(owner)
     {
-        Size = new Size(256, 174);
+        Size = new Size(288, 186);
     }
 
     public void ResetPicture()
@@ -278,9 +287,9 @@ internal sealed class ControlFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private RectangleF TrackRect(int i) => new(18 + i * 58, 24, 46, 102);
-    private RectangleF ResetRect => new(16, Height - 28, 66, 20);
-    private RectangleF MuteRect => new(Width - 82, Height - 28, 66, 20);
+    private RectangleF TrackRect(int i) => new(14 + i * 68, 24, 56, 102);
+    private RectangleF ResetRect => new(16, Height - 30, 82, 21);
+    private RectangleF MuteRect => new(Width - 98, Height - 30, 82, 21);
 
     private void ApplySlider(int i)
     {
