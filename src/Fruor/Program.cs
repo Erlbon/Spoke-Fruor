@@ -34,7 +34,8 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         var window = new VideoWindow();
-        nint surface = window.Handle;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
+        _ = window.Handle;
+        nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
         var player = new Player(surface, window.ShowPicture, Write);
         window.Closed += () => player.Send(new Command("stop"));
@@ -65,39 +66,5 @@ internal static class Program
         reading.Start();
         Application.Run();
         return 0;
-    }
-}
-
-/// <summary>Where a film's picture is drawn. Hidden while only sound plays; it never takes the keyboard when it shows.</summary>
-internal sealed class VideoWindow : Form
-{
-    public new event Action? Closed;
-
-    public VideoWindow()
-    {
-        Text = "Roda deck";
-        BackColor = Color.Black;
-        ClientSize = new Size(960, 540);
-        StartPosition = FormStartPosition.CenterScreen;
-        ShowIcon = false;
-    }
-
-    protected override bool ShowWithoutActivation => true;
-
-    public void ShowPicture(bool wanted) => BeginInvoke(() =>
-    {
-        if (wanted && !Visible) Show();
-        else if (!wanted && Visible) Hide();
-    });
-
-    protected override void OnFormClosing(FormClosingEventArgs e)
-    {
-        if (e.CloseReason == CloseReason.UserClosing)
-        {
-            e.Cancel = true;
-            Hide();
-            Closed?.Invoke();
-        }
-        base.OnFormClosing(e);
     }
 }

@@ -25,7 +25,8 @@ input closes. Fields are only added.
 | `state` | `playing`, `paused`, `index`, `count`, `title`, `artist`, `position`, `length` (seconds), `seekable`, `video` |
 | `error` | `text` |
 
-A film's picture shows in a window of its own, titled "Roda deck". Closing it stops the film.
+A film's picture shows in a window of its own, titled "Roda deck", on the screen of a drawn wooden television.
+Closing the window stops the film.
 
 ## Licence
 
