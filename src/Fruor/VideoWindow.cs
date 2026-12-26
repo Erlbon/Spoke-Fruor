@@ -211,9 +211,10 @@ internal sealed class VideoWindow : Form
 
     private void ToggleGrilleStyle()
     {
-        _channelFlyout.Glowing = !_channelFlyout.Glowing;
-        _glowGrilleItem.Checked = _channelFlyout.Glowing;
-        ShowOsd(_channelFlyout.Glowing ? "RASTER: GLOW" : "RASTER: BLACK");
+        bool next = !_channelFlyout.IsGlowing;
+        _channelFlyout.SetGlowing(next);
+        _glowGrilleItem.Checked = next;
+        ShowOsd(next ? "RASTER: GLOW" : "RASTER: BLACK");
     }
 
     private void ToggleCrop()
@@ -462,20 +463,21 @@ internal sealed class VideoWindow : Form
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        // Right bezel '<' / '>' channel flyout tab (only shown when channels/tracks exist)
+        // Right bezel '<' / '>' vertical bracket tab (no heavy box)
         if (_channels.Count > 0)
         {
             RectangleF tr = ChannelTabRect;
-            DrawBezelPill(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
+            DrawEdgeChevron(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
         }
 
-        // Bottom-left CONTROLS vertical-slider flyout tab
-        DrawBezelPill(g, ControlsTabRect, "CONTROLS", _hover == BezelHit.ControlsTab, _controlOpen);
+        // Bottom-left | CONTROLS | and bottom-right | SUB | in Roda's signature | Menu | vertical-bar style
+        using (var menuFont = new Font("Segoe UI", 8.0f, FontStyle.Bold))
+        {
+            LayeredFlyout.DrawBarMenu(g, ControlsTabRect, "CONTROLS", _hover == BezelHit.ControlsTab, _controlOpen, menuFont);
+            LayeredFlyout.DrawBarMenu(g, SubToggleRect, "SUB", _hover == BezelHit.SubToggle, _subsActive, menuFont);
+        }
 
-        // Bottom-right direct SUB toggle pill
-        DrawBezelPill(g, SubToggleRect, "SUB", _hover == BezelHit.SubToggle, _subsActive);
-
-        // Transient OSD readout on bottom rim (to the right of CONTROLS, never fighting libVLC's HWND)
+        // Transient OSD readout on bottom rim (to the right of | CONTROLS |, never fighting libVLC's HWND)
         if (!string.IsNullOrEmpty(_osdText))
         {
             using var font = new Font("Consolas", 8.5f, FontStyle.Bold);
@@ -488,18 +490,19 @@ internal sealed class VideoWindow : Form
         }
     }
 
-    private static void DrawBezelPill(Graphics g, RectangleF r, string text, bool hover, bool active)
+    private static void DrawEdgeChevron(Graphics g, RectangleF r, string glyph, bool hover, bool active)
     {
-        Color bg = active ? Color.FromArgb(170, 26, 78, 96) : hover ? Color.FromArgb(160, 48, 56, 64) : Color.FromArgb(135, 22, 25, 29);
-        Color bd = active ? Color.FromArgb(220, 108, 228, 250) : hover ? Color.FromArgb(180, 195, 205, 210) : Color.FromArgb(100, 130, 134, 138);
-        Color fg = active ? Color.FromArgb(255, 220, 252, 255) : hover ? Color.White : Color.FromArgb(215, 214, 206);
-        using GraphicsPath p = Rounded(r, 3f);
-        using (var b = new SolidBrush(bg)) g.FillPath(b, p);
-        using (var pen = new Pen(bd, 1f)) g.DrawPath(pen, p);
-        using var font = new Font("Segoe UI", text.Length == 1 ? 9.5f : 7.8f, FontStyle.Bold);
-        SizeF sz = g.MeasureString(text, font);
-        using var tb = new SolidBrush(fg);
-        g.DrawString(text, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
+        Color barCol = active ? Color.FromArgb(240, 112, 232, 252) : hover ? Color.FromArgb(220, 235, 240, 244) : Color.FromArgb(135, 178, 174, 164);
+        Color txtCol = active ? Color.FromArgb(255, 224, 252, 255) : hover ? Color.White : Color.FromArgb(220, 218, 210);
+        using (var pen = new Pen(barCol, 1.2f))
+        {
+            g.DrawLine(pen, r.X + 4, r.Y + 4, r.Right - 4, r.Y + 4);
+            g.DrawLine(pen, r.X + 4, r.Bottom - 4, r.Right - 4, r.Bottom - 4);
+        }
+        using var font = new Font("Segoe UI", 10f, FontStyle.Bold);
+        SizeF sz = g.MeasureString(glyph, font);
+        using var tb = new SolidBrush(txtCol);
+        g.DrawString(glyph, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
     }
 
     /// <summary>Builds the photorealistic walnut-and-chrome cabinet frame by 9-slicing the authentic outer walnut wood

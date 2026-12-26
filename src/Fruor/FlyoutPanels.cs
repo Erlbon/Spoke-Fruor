@@ -1,11 +1,138 @@
-// Owned borderless translucent flyout overlays floating cleanly over libVLC's native HWND with zero flicker:
-// 1. ChannelFlyout: tall black/translucent vertical round-dot raster channel list (toggled from the '<' right-edge tab).
-// 2. ControlFlyout: black/translucent vertical-slider drawer for Brightness, Colour (to B&W), Contrast, and Volume.
+// Per-pixel alpha (UpdateLayeredWindow) flyouts floating cleanly over libVLC's native HWND with zero flicker:
+// dark smoked backdrop is 70% see-through (alpha 76/255) while glowing round-dot raster text and machined vertical
+// faders stay 100% sharp. Styled with Roda's Art Deco | Menu | bars rather than heavy rectangular boxes.
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace Fruor;
 
-internal sealed class ChannelFlyout : Form
+internal abstract class LayeredFlyout : Form
+{
+    private const int WsExLayered = 0x00080000;
+    private const int WsExNoActivate = 0x08000000;
+    private const byte AcSrcOver = 0x00;
+    private const byte AcSrcAlpha = 0x01;
+    private const uint UlwAlpha = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SIZE { public int Cx, Cy; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UpdateLayeredWindow(nint hwnd, nint hdcDst, ref POINT pptDst, ref SIZE psize,
+        nint hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+    [DllImport("user32.dll")] private static extern nint GetDC(nint hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(nint hwnd, nint hdc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint hdc);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint hdc, nint hObj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint hObj);
+
+    protected LayeredFlyout(Form owner)
+    {
+        Owner = owner;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= WsExLayered | WsExNoActivate;
+            return cp;
+        }
+    }
+
+    protected abstract void RenderSurface(Graphics g);
+
+    public void Redraw()
+    {
+        if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
+        using var bmp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Transparent);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            RenderSurface(g);
+        }
+
+        nint screenDc = GetDC(0);
+        nint memDc = CreateCompatibleDC(screenDc);
+        nint hBmp = 0, oldBmp = 0;
+        try
+        {
+            hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+            oldBmp = SelectObject(memDc, hBmp);
+            var size = new SIZE { Cx = Width, Cy = Height };
+            var src = new POINT { X = 0, Y = 0 };
+            var dst = new POINT { X = Left, Y = Top };
+            var blend = new BLENDFUNCTION { BlendOp = AcSrcOver, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = AcSrcAlpha };
+            UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, UlwAlpha);
+        }
+        finally
+        {
+            if (oldBmp != 0) SelectObject(memDc, oldBmp);
+            if (hBmp != 0) DeleteObject(hBmp);
+            DeleteDC(memDc);
+            ReleaseDC(0, screenDc);
+        }
+    }
+
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Redraw(); }
+    protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (Visible) Redraw(); }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); if (Visible) Redraw(); }
+    protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); if (Visible) Redraw(); }
+
+    /// <summary>Draws a Roda Art Deco cut-corner smoked glass backdrop (70% see-through by default).</summary>
+    protected static void DrawDecoGlass(Graphics g, int w, int h, int backAlpha = 76)
+    {
+        const float cut = 7f;
+        using var path = new GraphicsPath();
+        path.AddPolygon([
+            new PointF(cut, 0.5f), new PointF(w - cut - 0.5f, 0.5f),
+            new PointF(w - 0.5f, cut), new PointF(w - 0.5f, h - cut - 0.5f),
+            new PointF(w - cut - 0.5f, h - 0.5f), new PointF(cut, h - 0.5f),
+            new PointF(0.5f, h - cut - 0.5f), new PointF(0.5f, cut),
+        ]);
+        using (var bg = new SolidBrush(Color.FromArgb(backAlpha, 8, 12, 16)))
+            g.FillPath(bg, path);
+        using (var rim = new Pen(Color.FromArgb(120, 140, 205, 228), 1f))
+            g.DrawPath(rim, path);
+    }
+
+    /// <summary>Draws Roda's signature | Label | vertical-bar menu item (no heavy rectangular box).</summary>
+    public static void DrawBarMenu(Graphics g, RectangleF r, string text, bool hover, bool active, Font font)
+    {
+        if (hover || active)
+        {
+            using var wash = new SolidBrush(active ? Color.FromArgb(85, 34, 118, 145) : Color.FromArgb(65, 255, 255, 255));
+            g.FillRectangle(wash, r.X + 2, r.Y + 1, r.Width - 4, r.Height - 2);
+        }
+        Color barCol = active ? Color.FromArgb(240, 112, 232, 252) : hover ? Color.FromArgb(220, 235, 240, 244) : Color.FromArgb(135, 178, 174, 164);
+        Color txtCol = active ? Color.FromArgb(255, 224, 252, 255) : hover ? Color.White : Color.FromArgb(232, 228, 218);
+        using (var pen = new Pen(barCol, 1.2f))
+        {
+            float y0 = r.Y + 3, y1 = r.Bottom - 3;
+            g.DrawLine(pen, r.X + 2, y0, r.X + 2, y1);
+            g.DrawLine(pen, r.Right - 2, y0, r.Right - 2, y1);
+        }
+        SizeF sz = g.MeasureString(text, font);
+        using var tb = new SolidBrush(txtCol);
+        g.DrawString(text, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
+    }
+}
+
+internal sealed class ChannelFlyout : LayeredFlyout
 {
     private IReadOnlyList<string> _channels = Array.Empty<string>();
     private int _activeIndex;
@@ -15,23 +142,14 @@ internal sealed class ChannelFlyout : Form
 
     public event Action<int>? TuneRequested;
 
-    public ChannelFlyout(Form owner)
-    {
-        Owner = owner;
-        FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
-        DoubleBuffered = true;
-        BackColor = Color.FromArgb(14, 19, 24);
-        Opacity = 0.88;
-    }
+    public ChannelFlyout(Form owner) : base(owner) { }
 
-    protected override bool ShowWithoutActivation => true;
+    public bool IsGlowing => _glowing;
 
-    public bool Glowing
+    public void SetGlowing(bool glowing)
     {
-        get => _glowing;
-        set { _glowing = value; Invalidate(); }
+        _glowing = glowing;
+        if (Visible) Redraw();
     }
 
     public void UpdateData(IReadOnlyList<string> channels, int activeIndex)
@@ -39,17 +157,17 @@ internal sealed class ChannelFlyout : Form
         _channels = channels;
         _activeIndex = activeIndex;
         KeepActiveInView();
-        Invalidate();
+        if (Visible) Redraw();
     }
 
     public void SetActive(int activeIndex)
     {
         _activeIndex = activeIndex;
         KeepActiveInView();
-        Invalidate();
+        if (Visible) Redraw();
     }
 
-    private int VisibleRows => Math.Max(6, (ClientSize.Height - 36) / 24);
+    private int VisibleRows => Math.Max(6, (Height - 34) / 24);
 
     private void KeepActiveInView()
     {
@@ -61,15 +179,14 @@ internal sealed class ChannelFlyout : Form
         _scrollTop = Math.Clamp(_scrollTop, 0, maxTop);
     }
 
-    private RectangleF MatrixArea => new(8, 8, Math.Max(20, ClientSize.Width - 16), Math.Max(40, ClientSize.Height - 16));
+    private RectangleF MatrixArea => new(8, 8, Math.Max(20, Width - 16), Math.Max(40, Height - 16));
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void RenderSurface(Graphics g)
     {
-        e.Graphics.Clear(BackColor);
-        using (var border = new Pen(Color.FromArgb(115, 130, 195, 220), 1f))
-            e.Graphics.DrawRectangle(border, 0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f);
-
-        DotMatrix.Draw(e.Graphics, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow, emphasized: true, glowing: _glowing, visibleRows: VisibleRows);
+        // 70% see-through dark smoked glass backdrop (or subtle light silver wash when switched to black dots)
+        DrawDecoGlass(g, Width, Height, backAlpha: _glowing ? 76 : 165);
+        DotMatrix.Draw(g, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow,
+            emphasized: true, glowing: _glowing, visibleRows: VisibleRows, drawBackdrop: !_glowing);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -81,14 +198,14 @@ internal sealed class ChannelFlyout : Form
         {
             _hoverRow = next;
             Cursor = next >= 0 ? Cursors.Hand : Cursors.Default;
-            Invalidate();
+            Redraw();
         }
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverRow >= 0) { _hoverRow = -1; Cursor = Cursors.Default; Invalidate(); }
+        if (_hoverRow >= 0) { _hoverRow = -1; Cursor = Cursors.Default; Redraw(); }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -107,11 +224,11 @@ internal sealed class ChannelFlyout : Form
         if (_channels.Count <= rows) return;
         int dir = e.Delta > 0 ? -1 : 1;
         _scrollTop = Math.Clamp(_scrollTop + dir * 2, 0, _channels.Count - rows);
-        Invalidate();
+        Redraw();
     }
 }
 
-internal sealed class ControlFlyout : Form
+internal sealed class ControlFlyout : LayeredFlyout
 {
     private sealed class SliderSpec
     {
@@ -141,19 +258,10 @@ internal sealed class ControlFlyout : Form
     public event Action<int>? VolumeChanged;
     public event Action? MuteToggled;
 
-    public ControlFlyout(Form owner)
+    public ControlFlyout(Form owner) : base(owner)
     {
-        Owner = owner;
-        FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.Manual;
-        DoubleBuffered = true;
-        BackColor = Color.FromArgb(14, 19, 24);
-        Opacity = 0.88;
         Size = new Size(256, 174);
     }
-
-    protected override bool ShowWithoutActivation => true;
 
     public void ResetPicture()
     {
@@ -161,23 +269,18 @@ internal sealed class ControlFlyout : Form
         _sliders[1].Value = _sliders[1].Default;
         _sliders[2].Value = _sliders[2].Default;
         PictureChanged?.Invoke(_sliders[0].Value, _sliders[2].Value, _sliders[1].Value);
-        Invalidate();
+        if (Visible) Redraw();
     }
 
     public void SetMuted(bool muted)
     {
         _muted = muted;
-        Invalidate();
+        if (Visible) Redraw();
     }
 
-    private RectangleF TrackRect(int i)
-    {
-        float left = 18 + i * 58;
-        return new RectangleF(left, 24, 46, 102);
-    }
-
-    private RectangleF ResetRect => new(14, ClientSize.Height - 28, 72, 20);
-    private RectangleF MuteRect => new(ClientSize.Width - 86, ClientSize.Height - 28, 72, 20);
+    private RectangleF TrackRect(int i) => new(18 + i * 58, 24, 46, 102);
+    private RectangleF ResetRect => new(16, Height - 28, 66, 20);
+    private RectangleF MuteRect => new(Width - 82, Height - 28, 66, 20);
 
     private void ApplySlider(int i)
     {
@@ -188,7 +291,7 @@ internal sealed class ControlFlyout : Form
             _muted = _sliders[3].Value <= 0.005f;
             VolumeChanged?.Invoke((int)Math.Round(_sliders[3].Value * 100));
         }
-        Invalidate();
+        Redraw();
     }
 
     private void SetFromY(int i, float y)
@@ -201,18 +304,14 @@ internal sealed class ControlFlyout : Form
         ApplySlider(i);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    protected override void RenderSurface(Graphics g)
     {
-        Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(BackColor);
-
-        using (var border = new Pen(Color.FromArgb(115, 130, 195, 220), 1f))
-            g.DrawRectangle(border, 0.5f, 0.5f, ClientSize.Width - 1f, ClientSize.Height - 1f);
+        // 70% see-through dark smoked Art Deco backdrop; sliders and text remain 100% crisp
+        DrawDecoGlass(g, Width, Height, backAlpha: 76);
 
         using var labelFont = new Font("Consolas", 8f, FontStyle.Bold);
-        using var valFont = new Font("Consolas", 7.8f, FontStyle.Regular);
-        using var btnFont = new Font("Segoe UI", 8.2f, FontStyle.Bold);
+        using var valFont = new Font("Consolas", 7.8f, FontStyle.Bold);
+        using var btnFont = new Font("Segoe UI", 8.0f, FontStyle.Bold);
 
         for (int i = 0; i < _sliders.Length; i++)
         {
@@ -223,62 +322,50 @@ internal sealed class ControlFlyout : Form
             float norm = Math.Clamp((s.Value - s.Min) / (s.Max - s.Min), 0f, 1f);
             float thumbY = bot - norm * (bot - top);
 
-            // Live % value at top
             string valText = i == 1 && s.Value <= 0.02f ? "B&W"
                 : i == 3 && _muted ? "MUTE"
                 : $"{(int)Math.Round(s.Value * 100)}%";
             SizeF vs = g.MeasureString(valText, valFont);
-            using (var vb = new SolidBrush(_hoverIndex == i || _dragIndex == i ? Color.FromArgb(230, 250, 255) : Color.FromArgb(175, 200, 212)))
+            using (var vsh = new SolidBrush(Color.FromArgb(180, 0, 0, 0)))
+                g.DrawString(valText, valFont, vsh, cx - vs.Width / 2f + 0.8f, 7.8f);
+            using (var vb = new SolidBrush(_hoverIndex == i || _dragIndex == i ? Color.White : Color.FromArgb(240, 218, 240, 248)))
                 g.DrawString(valText, valFont, vb, cx - vs.Width / 2f, 7);
 
-            // Recessed vertical groove
-            using (var groove = new Pen(Color.FromArgb(220, 6, 8, 10), 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var groove = new Pen(Color.FromArgb(225, 6, 8, 10), 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 g.DrawLine(groove, cx, top, cx, bot);
-            using (var grooveRim = new Pen(Color.FromArgb(75, 140, 165, 180), 1f))
+            using (var grooveRim = new Pen(Color.FromArgb(95, 160, 195, 210), 1f))
                 g.DrawLine(grooveRim, cx - 3, top, cx - 3, bot);
 
-            // Tick mark at default position
             float defNorm = (s.Default - s.Min) / (s.Max - s.Min);
             float defY = bot - defNorm * (bot - top);
-            using (var defPen = new Pen(Color.FromArgb(110, 170, 195, 205), 1f))
+            using (var defPen = new Pen(Color.FromArgb(150, 190, 215, 225), 1f))
             {
                 g.DrawLine(defPen, cx - 10, defY, cx - 5, defY);
                 g.DrawLine(defPen, cx + 5, defY, cx + 10, defY);
             }
 
-            // Active fill along groove
-            Color fillCol = i == 3 && _muted ? Color.FromArgb(140, 255, 148, 48) : s.Accent;
+            Color fillCol = i == 3 && _muted ? Color.FromArgb(255, 255, 148, 48) : s.Accent;
             using (var fillPen = new Pen(fillCol, 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 g.DrawLine(fillPen, cx, bot, cx, thumbY);
 
-            // Machined horizontal vintage fader cap
             var cap = new RectangleF(cx - 12, thumbY - 5.5f, 24, 11);
-            using (var capBrush = new LinearGradientBrush(cap, Color.FromArgb(230, 228, 222), Color.FromArgb(135, 134, 128), 90f))
+            using (var capBrush = new LinearGradientBrush(cap, Color.FromArgb(245, 244, 238), Color.FromArgb(148, 146, 140), 90f))
                 g.FillRectangle(capBrush, cap);
-            using (var capBorder = new Pen(_hoverIndex == i || _dragIndex == i ? Color.White : Color.FromArgb(190, 40, 42, 46), 1f))
+            using (var capBorder = new Pen(_hoverIndex == i || _dragIndex == i ? Color.White : Color.FromArgb(220, 32, 34, 38), 1f))
                 g.DrawRectangle(capBorder, cap.X, cap.Y, cap.Width, cap.Height);
-            using (var centerLine = new Pen(s.Accent, 1.8f))
+            using (var centerLine = new Pen(s.Accent, 2f))
                 g.DrawLine(centerLine, cap.Left + 3, thumbY, cap.Right - 3, thumbY);
 
-            // Caption below track
             SizeF ls = g.MeasureString(s.Label, labelFont);
-            using (var lb = new SolidBrush(Color.FromArgb(215, 222, 228)))
+            using (var lsh = new SolidBrush(Color.FromArgb(180, 0, 0, 0)))
+                g.DrawString(s.Label, labelFont, lsh, cx - ls.Width / 2f + 0.8f, tr.Bottom + 2.8f);
+            using (var lb = new SolidBrush(Color.FromArgb(245, 232, 236, 240)))
                 g.DrawString(s.Label, labelFont, lb, cx - ls.Width / 2f, tr.Bottom + 2);
         }
 
-        DrawPill(g, ResetRect, "RESET", _hoverReset, active: false, btnFont);
-        DrawPill(g, MuteRect, _muted ? "UNMUTE" : "MUTE", _hoverMute, active: _muted, btnFont);
-    }
-
-    private static void DrawPill(Graphics g, RectangleF r, string text, bool hover, bool active, Font font)
-    {
-        Color bg = active ? Color.FromArgb(165, 195, 92, 24) : hover ? Color.FromArgb(140, 56, 76, 90) : Color.FromArgb(110, 30, 38, 46);
-        Color bd = active ? Color.FromArgb(230, 255, 178, 84) : Color.FromArgb(120, 140, 175, 195);
-        using (var b = new SolidBrush(bg)) g.FillRectangle(b, r);
-        using (var p = new Pen(bd, 1f)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
-        SizeF sz = g.MeasureString(text, font);
-        using var tb = new SolidBrush(Color.FromArgb(235, 244, 248));
-        g.DrawString(text, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
+        // Roda | Menu | vertical-bar items instead of boxed buttons
+        DrawBarMenu(g, ResetRect, "RESET", _hoverReset, active: false, btnFont);
+        DrawBarMenu(g, MuteRect, _muted ? "UNMUTE" : "MUTE", _hoverMute, active: _muted, btnFont);
     }
 
     private int HitSlider(Point p)
@@ -299,7 +386,7 @@ internal sealed class ControlFlyout : Form
         {
             _hoverIndex = hs; _hoverReset = hr; _hoverMute = hm;
             Cursor = hs >= 0 ? Cursors.SizeNS : (hr || hm) ? Cursors.Hand : Cursors.Default;
-            Invalidate();
+            Redraw();
         }
     }
 
@@ -310,7 +397,7 @@ internal sealed class ControlFlyout : Form
         {
             _hoverIndex = -1; _hoverReset = _hoverMute = false;
             Cursor = Cursors.Default;
-            Invalidate();
+            Redraw();
         }
     }
 

@@ -64,25 +64,28 @@ internal static class DotMatrix
     /// <summary>Draws a round-dot raster channel listing: either glowing phosphor LED dots over smoked dark glass,
     /// or matte black perforation dots over brushed silver. Supports dynamic row counts for tall vertical flyouts.</summary>
     public static void Draw(Graphics g, RectangleF area, IReadOnlyList<string> channels, int activeIndex,
-        int scrollTop, int hoveredRow, bool emphasized, bool glowing, int visibleRows = VisibleRows)
+        int scrollTop, int hoveredRow, bool emphasized, bool glowing, int visibleRows = VisibleRows, bool drawBackdrop = true)
     {
         if (channels.Count == 0 || area.Width < 30 || area.Height < 50) return;
 
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        if (glowing)
+        if (drawBackdrop)
         {
-            int backAlpha = emphasized ? 198 : 162;
-            using var back = new SolidBrush(Color.FromArgb(backAlpha, 10, 14, 18));
-            using var rim = new Pen(Color.FromArgb(emphasized ? 140 : 80, 92, 180, 210), 1f);
-            g.FillRectangle(back, area);
-            g.DrawRectangle(rim, area.X, area.Y, area.Width, area.Height);
-        }
-        else
-        {
-            int washAlpha = emphasized ? 225 : 190;
-            using var wash = new SolidBrush(Color.FromArgb(washAlpha, 222, 221, 216));
-            g.FillRectangle(wash, area);
+            if (glowing)
+            {
+                int backAlpha = emphasized ? 198 : 162;
+                using var back = new SolidBrush(Color.FromArgb(backAlpha, 10, 14, 18));
+                using var rim = new Pen(Color.FromArgb(emphasized ? 140 : 80, 92, 180, 210), 1f);
+                g.FillRectangle(back, area);
+                g.DrawRectangle(rim, area.X, area.Y, area.Width, area.Height);
+            }
+            else
+            {
+                int washAlpha = emphasized ? 225 : 190;
+                using var wash = new SolidBrush(Color.FromArgb(washAlpha, 222, 221, 216));
+                g.FillRectangle(wash, area);
+            }
         }
 
         // Virtual dot matrix: 72 cols (12 chars * 6) x (20 + visibleRows * 9) rows
