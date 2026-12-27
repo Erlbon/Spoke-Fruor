@@ -492,7 +492,7 @@ internal sealed class PlayerFlyout : LayeredFlyout
 
     public PlayerFlyout(Form owner) : base(owner)
     {
-        Size = new Size(376, 106);
+        Size = new Size(720, 102);
     }
 
     public void UpdatePlayback(bool playing, bool paused, string? title, double position, double length, bool seekable)
@@ -513,10 +513,20 @@ internal sealed class PlayerFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private RectangleF ScrubRect => new(16, 35, Width - 32, 18);
-    private RectangleF TransportRect(int i) => new(16 + i * 38, 62, 34, 30);
-    private RectangleF FillRect => new(Width - 118, 66, 48, 22);
-    private RectangleF FullRect => new(Width - 64, 66, 48, 22);
+    private RectangleF ScrubRect => new(18, 34, Math.Max(60, Width - 36), 18);
+
+    private RectangleF TransportRect(int i)
+    {
+        // Center the 6 contiguous transport cells (single | divider between adjacent buttons)
+        const float btnW = 42f;
+        float totalW = 6 * btnW;
+        float startX = Math.Max(16f, (Width - totalW) / 2f);
+        if (startX + totalW > Width - 102f) startX = Math.Max(14f, Width - 102f - totalW);
+        return new RectangleF(startX + i * btnW, 59, btnW, 30);
+    }
+
+    private RectangleF FillRect => new(Width - 94, 60, 38, 28);
+    private RectangleF FullRect => new(Width - 56, 60, 38, 28);
 
     private HitKind HitTest(Point p)
     {
@@ -566,7 +576,6 @@ internal sealed class PlayerFlyout : LayeredFlyout
 
         using var titleFont = new Font("Segoe UI", 8.4f, FontStyle.Bold);
         using var timeFont = new Font("Consolas", 8.0f, FontStyle.Bold);
-        using var btnFont = new Font("Segoe UI", 7.8f, FontStyle.Bold);
 
         SizeF ts = g.MeasureString(timeText, timeFont);
         float timeX = Width - 16 - ts.Width;
@@ -615,7 +624,7 @@ internal sealed class PlayerFlyout : LayeredFlyout
             g.DrawLine(livePen, sr.Left + 4, barY, sr.Right - 4, barY);
         }
 
-        // 3. Bottom row: pixel-sharp flat vector stereo transport glyphs + Roda | FILL | / | FULL | toggles
+        // 3. Bottom row: contiguous stereo transport strip (single | dividers) + Fill / Fullscreen icon pair
         for (int i = 0; i < 6; i++)
         {
             HitKind kind = (HitKind)(i + 1);
@@ -623,28 +632,24 @@ internal sealed class PlayerFlyout : LayeredFlyout
             bool isPlay = kind == HitKind.PlayPause;
             bool hover = !disabled && _hover == kind;
             bool active = isPlay && _playing;
-            DrawTransportButton(g, TransportRect(i), kind, hover, active, disabled);
+            DrawTransportButton(g, TransportRect(i), kind, hover, active, disabled, drawRightBar: i == 5);
         }
 
-        DrawBarMenu(g, FillRect, "FILL", _hover == HitKind.Fill, _fillActive, btnFont);
-        DrawBarMenu(g, FullRect, "FULL", _hover == HitKind.Full, active: false, btnFont);
+        DrawIconCell(g, FillRect, _hover == HitKind.Fill, _fillActive, drawRightBar: false, DrawFillGlyph);
+        DrawIconCell(g, FullRect, _hover == HitKind.Full, active: false, drawRightBar: true, DrawFullGlyph);
     }
 
-    private void DrawTransportButton(Graphics g, RectangleF r, HitKind kind, bool hover, bool active, bool disabled)
+    private void DrawTransportButton(Graphics g, RectangleF r, HitKind kind, bool hover, bool active, bool disabled, bool drawRightBar)
     {
         if (hover || active)
         {
             using var bg = new SolidBrush(active ? Color.FromArgb(95, 36, 134, 162) : Color.FromArgb(70, 255, 255, 255));
             g.FillRectangle(bg, r.X + 1, r.Y + 2, r.Width - 2, r.Height - 4);
         }
-        Color barCol = active ? Color.FromArgb(245, 114, 236, 255)
-            : hover ? Color.FromArgb(230, 240, 246, 250)
-            : disabled ? Color.FromArgb(70, 140, 144, 148)
-            : Color.FromArgb(135, 186, 190, 194);
-        using (var pen = new Pen(barCol, 1.2f))
+        using (var div = new Pen(Color.FromArgb(145, 186, 190, 194), 1.2f))
         {
-            g.DrawLine(pen, r.X + 1, r.Y + 4, r.X + 1, r.Bottom - 4);
-            g.DrawLine(pen, r.Right - 1, r.Y + 4, r.Right - 1, r.Bottom - 4);
+            g.DrawLine(div, r.X, r.Y + 4, r.X, r.Bottom - 4);
+            if (drawRightBar) g.DrawLine(div, r.Right, r.Y + 4, r.Right, r.Bottom - 4);
         }
 
         Color ink = disabled ? Color.FromArgb(100, 160, 166, 172)
@@ -702,6 +707,48 @@ internal sealed class PlayerFlyout : LayeredFlyout
                 DrawRect(cx + 5.5f, cy - 4.5f, 2f, 9f);
                 break;
         }
+    }
+
+    private static void DrawIconCell(Graphics g, RectangleF r, bool hover, bool active, bool drawRightBar, Action<Graphics, float, float, Color> drawGlyph)
+    {
+        if (hover || active)
+        {
+            using var bg = new SolidBrush(active ? Color.FromArgb(95, 36, 134, 162) : Color.FromArgb(70, 255, 255, 255));
+            g.FillRectangle(bg, r.X + 1, r.Y + 2, r.Width - 2, r.Height - 4);
+        }
+        using (var div = new Pen(Color.FromArgb(145, 186, 190, 194), 1.2f))
+        {
+            g.DrawLine(div, r.X, r.Y + 4, r.X, r.Bottom - 4);
+            if (drawRightBar) g.DrawLine(div, r.Right, r.Y + 4, r.Right, r.Bottom - 4);
+        }
+        Color ink = active ? Color.FromArgb(255, 186, 248, 255) : hover ? Color.White : Color.FromArgb(238, 234, 226);
+        float cx = r.X + r.Width / 2f;
+        float cy = r.Y + r.Height / 2f;
+        drawGlyph(g, cx + 0.8f, cy + 0.8f, Color.FromArgb(180, 0, 0, 0));
+        drawGlyph(g, cx, cy, ink);
+    }
+
+    private static void DrawFillGlyph(Graphics g, float cx, float cy, Color color)
+    {
+        using var pen = new Pen(color, 1.4f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawRectangle(pen, cx - 7.5f, cy - 5f, 15f, 10f);
+        // Left & right outward expand arrows inside the screen frame
+        g.DrawLine(pen, cx - 2.2f, cy, cx - 5.2f, cy);
+        g.DrawLine(pen, cx - 5.2f, cy, cx - 3.6f, cy - 1.7f);
+        g.DrawLine(pen, cx - 5.2f, cy, cx - 3.6f, cy + 1.7f);
+        g.DrawLine(pen, cx + 2.2f, cy, cx + 5.2f, cy);
+        g.DrawLine(pen, cx + 5.2f, cy, cx + 3.6f, cy - 1.7f);
+        g.DrawLine(pen, cx + 5.2f, cy, cx + 3.6f, cy + 1.7f);
+    }
+
+    private static void DrawFullGlyph(Graphics g, float cx, float cy, Color color)
+    {
+        using var pen = new Pen(color, 1.5f) { StartCap = LineCap.Square, EndCap = LineCap.Square };
+        const float dx = 6.5f, dy = 5.2f, arm = 3.2f;
+        g.DrawLines(pen, [new PointF(cx - dx, cy - dy + arm), new PointF(cx - dx, cy - dy), new PointF(cx - dx + arm, cy - dy)]);
+        g.DrawLines(pen, [new PointF(cx + dx - arm, cy - dy), new PointF(cx + dx, cy - dy), new PointF(cx + dx, cy - dy + arm)]);
+        g.DrawLines(pen, [new PointF(cx + dx, cy + dy - arm), new PointF(cx + dx, cy + dy), new PointF(cx + dx - arm, cy + dy)]);
+        g.DrawLines(pen, [new PointF(cx - dx + arm, cy + dy), new PointF(cx - dx, cy + dy), new PointF(cx - dx, cy + dy - arm)]);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)

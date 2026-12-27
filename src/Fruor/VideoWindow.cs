@@ -59,6 +59,7 @@ internal sealed class VideoWindow : Form
     private BezelHit _hover = BezelHit.None;
     private IReadOnlyList<string> _channels = Array.Empty<string>();
     private string? _osdText;
+    private bool _osdRight;
 
     private readonly ToolStripMenuItem _fillItem = new("Fill CRT (crop bars)") { Checked = true };
     private readonly ToolStripMenuItem _fullItem = new("Fullscreen (F / double-click)");
@@ -201,6 +202,9 @@ internal sealed class VideoWindow : Form
     public void ShowOsd(string text) => BeginInvoke(() =>
     {
         _osdText = text;
+        _osdRight = text.StartsWith("SUB", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("NO SUB", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("RASTER", StringComparison.OrdinalIgnoreCase);
         _osdTimer.Stop();
         _osdTimer.Start();
         Invalidate();
@@ -243,7 +247,7 @@ internal sealed class VideoWindow : Form
         if (_fullscreen) return;
         _playerOpen = !_playerOpen;
         if (_playerOpen) { PositionFlyouts(); _playerFlyout.Show(); }
-        else _playerFlyout.Hide();
+        else { _playerFlyout.Hide(); PositionFlyouts(); }
         Invalidate();
     }
 
@@ -304,29 +308,28 @@ internal sealed class VideoWindow : Form
         Rectangle screen = ScreenBounds;
         Point origin = PointToScreen(Point.Empty);
 
+        // Full-width black/translucent player controls bar spanning the entire width of the video above | R O D A |
+        int plyW = Math.Max(340, screen.Width - 12);
+        int plyH = _playerFlyout.Height;
+        int plyY = origin.Y + screen.Bottom - plyH - 6;
+        _playerFlyout.Bounds = new Rectangle(origin.X + screen.Left + 6, plyY, plyW, plyH);
+        if (_playerOpen && !_playerFlyout.Visible) _playerFlyout.Show();
+
+        // Reserve bottom clearance above PlayerFlyout when open so neither Channels nor Controls ever overlap it
+        int bottomReserve = _playerOpen ? plyH + 14 : 6;
+
         // Tall vertical channel raster flyout floating cleanly inside the right edge of the CRT
         int chW = Math.Clamp(ClientSize.Width / 5, 168, 224);
-        int chH = Math.Max(180, screen.Height - 16);
+        int chH = Math.Max(140, screen.Height - bottomReserve - 10);
         int chX = origin.X + screen.Right - chW - 4;
         _channelFlyout.Bounds = new Rectangle(chX, origin.Y + screen.Top + 8, chW, chH);
         if (_channelOpen && _channels.Count > 0 && !_channelFlyout.Visible) _channelFlyout.Show();
 
-        // Compact 5-slider vertical control flyout floating cleanly above the bottom-left | CONTROLS | tab
+        // Compact 5-slider vertical control flyout floating cleanly on the bottom-left (stacked above PlayerFlyout if open)
         int ctlX = origin.X + screen.Left + 6;
-        _controlFlyout.Location = new Point(ctlX, origin.Y + screen.Bottom - _controlFlyout.Height - 6);
+        int ctlY = Math.Max(origin.Y + screen.Top + 8, origin.Y + screen.Bottom - bottomReserve - _controlFlyout.Height);
+        _controlFlyout.Location = new Point(ctlX, ctlY);
         if (_controlOpen && !_controlFlyout.Visible) _controlFlyout.Show();
-
-        // Centered black/translucent player controls flyout floating cleanly above | R O D A |
-        // Shifts neatly clear of | CONTROLS | if both are open simultaneously on a wide enough TV.
-        int plyX = origin.X + screen.Left + (screen.Width - _playerFlyout.Width) / 2;
-        if (_controlOpen)
-        {
-            int minX = ctlX + _controlFlyout.Width + 8;
-            int maxX = _channelOpen ? chX - _playerFlyout.Width - 8 : origin.X + screen.Right - _playerFlyout.Width - 6;
-            if (plyX < minX && minX <= maxX) plyX = minX;
-        }
-        _playerFlyout.Location = new Point(plyX, origin.Y + screen.Bottom - _playerFlyout.Height - 6);
-        if (_playerOpen && !_playerFlyout.Visible) _playerFlyout.Show();
     }
 
     protected override void OnMove(EventArgs e)
@@ -409,7 +412,7 @@ internal sealed class VideoWindow : Form
         get
         {
             Rectangle h = HousingBounds;
-            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 108, RimBottom - 7);
+            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
         }
     }
 
@@ -428,7 +431,7 @@ internal sealed class VideoWindow : Form
         get
         {
             Rectangle h = HousingBounds;
-            return new RectangleF(h.Right - RimRight - 64, h.Bottom - RimBottom + 4, 64, RimBottom - 7);
+            return new RectangleF(h.Right - RimRight - 42, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
         }
     }
 
@@ -533,26 +536,75 @@ internal sealed class VideoWindow : Form
             DrawEdgeChevron(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
         }
 
-        // Bottom-left | CONTROLS |, centered | R O D A | (player menu), and bottom-right | SUB |
-        using (var menuFont = new Font("Segoe UI", 8.0f, FontStyle.Bold))
+        // Bottom-left | sliders icon |, centered | R O D A | (player menu), and bottom-right | subs icon |
+        DrawBezelIconTab(g, ControlsTabRect, _hover == BezelHit.ControlsTab, _controlOpen, DrawSlidersIcon);
         using (var badgeFont = new Font("Segoe UI", 9.0f, FontStyle.Bold))
-        {
-            LayeredFlyout.DrawBarMenu(g, ControlsTabRect, "CONTROLS", _hover == BezelHit.ControlsTab, _controlOpen, menuFont);
             LayeredFlyout.DrawBarMenu(g, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, badgeFont);
-            LayeredFlyout.DrawBarMenu(g, SubToggleRect, "SUB", _hover == BezelHit.SubToggle, _subsActive, menuFont);
-        }
+        DrawBezelIconTab(g, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive, DrawSubsIcon);
 
-        // Transient OSD readout on bottom rim (to the right of | CONTROLS |, never fighting libVLC's HWND)
+        // Transient OSD readout on the bottom rim beside the control that triggered it
+        // (subtitle/raster messages sit right beside | SUB | on the right; volume/picture messages sit beside | CONTROLS | on the left)
         if (!string.IsNullOrEmpty(_osdText))
         {
-            using var font = new Font("Consolas", 8.5f, FontStyle.Bold);
-            SizeF sz = g.MeasureString(_osdText, font);
-            RectangleF cTab = ControlsTabRect;
-            float x = cTab.Right + 10;
-            float y = cTab.Top + (cTab.Height - sz.Height) / 2f;
+            using var font = new Font("Consolas", 8.2f, FontStyle.Bold);
             using var fg = new SolidBrush(Color.FromArgb(255, 156, 242, 255));
-            g.DrawString(_osdText, font, fg, x, y);
+            using var sf = new StringFormat
+            {
+                LineAlignment = StringAlignment.Center,
+                Alignment = _osdRight ? StringAlignment.Far : StringAlignment.Near,
+                Trimming = StringTrimming.EllipsisCharacter,
+                FormatFlags = StringFormatFlags.NoWrap,
+            };
+            RectangleF pTab = PlayerTabRect;
+            RectangleF box = _osdRight
+                ? new RectangleF(pTab.Right + 10, SubToggleRect.Top, Math.Max(20, SubToggleRect.Left - pTab.Right - 20), SubToggleRect.Height)
+                : new RectangleF(ControlsTabRect.Right + 10, ControlsTabRect.Top, Math.Max(20, pTab.Left - ControlsTabRect.Right - 20), ControlsTabRect.Height);
+            g.DrawString(_osdText, font, fg, box, sf);
         }
+    }
+
+    private static void DrawBezelIconTab(Graphics g, RectangleF r, bool hover, bool active, Action<Graphics, float, float, Color> drawGlyph)
+    {
+        if (hover || active)
+        {
+            using var wash = new SolidBrush(active ? Color.FromArgb(85, 34, 118, 145) : Color.FromArgb(65, 255, 255, 255));
+            g.FillRectangle(wash, r.X + 2, r.Y + 1, r.Width - 4, r.Height - 2);
+        }
+        Color barCol = active ? Color.FromArgb(245, 112, 232, 252) : hover ? Color.FromArgb(230, 235, 240, 244) : Color.FromArgb(165, 198, 194, 184);
+        Color inkCol = active ? Color.FromArgb(255, 214, 252, 255) : hover ? Color.White : Color.FromArgb(238, 234, 224);
+        float y0 = r.Y + 3, y1 = r.Bottom - 3;
+        using (var pen = new Pen(barCol, 1.3f))
+        {
+            g.DrawLine(pen, r.X + 2, y0, r.X + 2, y1);
+            g.DrawLine(pen, r.Right - 2, y0, r.Right - 2, y1);
+        }
+        float cx = r.X + r.Width / 2f;
+        float cy = r.Y + r.Height / 2f;
+        drawGlyph(g, cx + 0.7f, cy + 0.7f, Color.FromArgb(180, 0, 0, 0));
+        drawGlyph(g, cx, cy, inkCol);
+    }
+
+    private static void DrawSlidersIcon(Graphics g, float cx, float cy, Color color)
+    {
+        using var track = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        using var thumb = new Pen(color, 2.0f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        float[] xs = [cx - 5f, cx, cx + 5f];
+        float[] ys = [cy - 1.5f, cy + 2f, cy - 2.2f];
+        for (int i = 0; i < 3; i++)
+        {
+            g.DrawLine(track, xs[i], cy - 5f, xs[i], cy + 5f);
+            g.DrawLine(thumb, xs[i] - 1.8f, ys[i], xs[i] + 1.8f, ys[i]);
+        }
+    }
+
+    private static void DrawSubsIcon(Graphics g, float cx, float cy, Color color)
+    {
+        using var pen = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawRectangle(pen, cx - 7.5f, cy - 5f, 15f, 10f);
+        g.DrawLine(pen, cx - 5f, cy + 0.6f, cx + 0.5f, cy + 0.6f);
+        g.DrawLine(pen, cx + 2.5f, cy + 0.6f, cx + 5f, cy + 0.6f);
+        g.DrawLine(pen, cx - 5f, cy + 3f, cx - 1.8f, cy + 3f);
+        g.DrawLine(pen, cx + 0.2f, cy + 3f, cx + 5f, cy + 3f);
     }
 
     private static void DrawEdgeChevron(Graphics g, RectangleF r, string glyph, bool hover, bool active)
