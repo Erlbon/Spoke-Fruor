@@ -8,7 +8,7 @@ namespace Fruor;
 internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, string[]?[]? Options = null, int Index = 0, string? Drive = null,
     double Seconds = 0, float Bass = 0, float Treble = 0,
     float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null,
-    bool? FavMode = null, bool? Starred = null);
+    bool? FavMode = null, bool? Starred = null, int? Glass = null, bool? Fill = null, bool? Glow = null);
 
 internal static class Program
 {
@@ -40,7 +40,7 @@ internal static class Program
         nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
-            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState);
+            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
         window.StopRequested += () => player.Send(new Command("stop"));
@@ -54,6 +54,7 @@ internal static class Program
         window.SubtitlesRequested += () => player.Send(new Command("subtitles"));
         window.FavToggleRequested += () => Write("{\"event\":\"favtoggle\"}");
         window.FavModeRequested += () => Write("{\"event\":\"favmode\"}");
+        window.TvPrefsChanged += (glass, fill, glow) => Write(JsonSerializer.Serialize(new { @event = "tvprefs", glass, fill, glow }));
 
         var playing = new Thread(() =>
         {

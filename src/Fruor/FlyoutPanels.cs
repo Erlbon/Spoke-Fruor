@@ -312,11 +312,20 @@ internal sealed class ControlFlyout : LayeredFlyout
     public event Action<float, float, float>? PictureChanged;
     public event Action<int>? VolumeChanged;
     public event Action? MuteToggled;
-    public event Action<int>? GlassAlphaChanged;
+    public event Action<int, int>? GlassChanged;
 
     public ControlFlyout(Form owner) : base(owner)
     {
         Size = new Size(348, 188);
+    }
+
+    public int GlassPercent => (int)Math.Round(_sliders[4].Value * 100);
+
+    public void SetGlassPercent(int percent)
+    {
+        float val = Math.Clamp(percent, 0, 100) / 100f;
+        _sliders[4].Value = val;
+        if (Visible) Redraw();
     }
 
     public void ResetPicture()
@@ -349,8 +358,9 @@ internal sealed class ControlFlyout : LayeredFlyout
         }
         else if (i == 4)
         {
+            int pct = (int)Math.Round(_sliders[4].Value * 100);
             int alpha = Math.Clamp((int)Math.Round((1f - _sliders[4].Value) * 255f), 2, 248);
-            GlassAlphaChanged?.Invoke(alpha);
+            GlassChanged?.Invoke(alpha, pct);
         }
         Redraw();
     }

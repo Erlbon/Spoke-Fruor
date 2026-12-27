@@ -18,6 +18,7 @@ internal sealed class Player
     private readonly Action<bool>? _subsChanged;
     private readonly Action<bool, bool, string?, double, double, bool>? _playbackChanged;
     private readonly Action<bool, bool>? _favStateChanged;
+    private readonly Action<int, bool, bool>? _tvPrefsLoaded;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private string[] _displayNames = Array.Empty<string>();
@@ -37,7 +38,8 @@ internal sealed class Player
         Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null,
         Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null,
         Action<bool, bool, string?, double, double, bool>? playbackChanged = null,
-        Action<bool, bool>? favStateChanged = null)
+        Action<bool, bool>? favStateChanged = null,
+        Action<int, bool, bool>? tvPrefsLoaded = null)
     {
         _window = window;
         _video = video;
@@ -50,6 +52,7 @@ internal sealed class Player
         _subsChanged = subsChanged;
         _playbackChanged = playbackChanged;
         _favStateChanged = favStateChanged;
+        _tvPrefsLoaded = tvPrefsLoaded;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -181,6 +184,9 @@ internal sealed class Player
                 break;
             case "favstate":
                 _favStateChanged?.Invoke(c.FavMode == true, c.Starred == true);
+                break;
+            case "tvprefs":
+                _tvPrefsLoaded?.Invoke(c.Glass ?? 70, c.Fill ?? true, c.Glow ?? true);
                 break;
         }
     }

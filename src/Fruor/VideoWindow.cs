@@ -78,6 +78,7 @@ internal sealed class VideoWindow : Form
     public event Action? SubtitlesRequested;
     public event Action? FavToggleRequested;
     public event Action? FavModeRequested;
+    public event Action<int, bool, bool>? TvPrefsChanged;
 
     /// <summary>The window libVLC draws into.</summary>
     public nint Picture => _picture.Handle;
@@ -106,7 +107,7 @@ internal sealed class VideoWindow : Form
         _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
         _controlFlyout.VolumeChanged += v => VolumeChanged?.Invoke(v);
         _controlFlyout.MuteToggled += () => MuteRequested?.Invoke();
-        _controlFlyout.GlassAlphaChanged += SetGlassAlpha;
+        _controlFlyout.GlassChanged += (alpha, pct) => { SetGlassAlpha(alpha); EmitTvPrefs(pct); };
 
         _playerFlyout = new PlayerFlyout(this);
         _playerFlyout.PlayPauseRequested += () => PlayPauseRequested?.Invoke();
@@ -192,6 +193,23 @@ internal sealed class VideoWindow : Form
     public void SetFavState(bool favMode, bool starred) =>
         BeginInvoke(() => _channelFlyout.SetFavState(favMode, starred));
 
+    public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster) => BeginInvoke(() =>
+    {
+        int clamped = Math.Clamp(glassPercent, 0, 100);
+        int alpha = Math.Clamp((int)Math.Round((100 - clamped) * 2.55f), 2, 248);
+        _controlFlyout.SetGlassPercent(clamped);
+        SetGlassAlpha(alpha);
+        _fillScreen = fillScreen;
+        _fillItem.Checked = _fillScreen;
+        _playerFlyout.SetFillActive(_fillScreen);
+        UpdateCrop();
+        _channelFlyout.SetGlowing(glowRaster);
+        _glowGrilleItem.Checked = glowRaster;
+    });
+
+    private void EmitTvPrefs(int? glassPercent = null) =>
+        TvPrefsChanged?.Invoke(glassPercent ?? _controlFlyout.GlassPercent, _fillScreen, _channelFlyout.IsGlowing);
+
     private void SetGlassAlpha(int alpha)
     {
         _channelFlyout.SetGlassAlpha(alpha);
@@ -263,6 +281,7 @@ internal sealed class VideoWindow : Form
         bool next = !_channelFlyout.IsGlowing;
         _channelFlyout.SetGlowing(next);
         _glowGrilleItem.Checked = next;
+        EmitTvPrefs();
         ShowOsd(next ? "RASTER: GLOW" : "RASTER: BLACK");
     }
 
@@ -272,6 +291,7 @@ internal sealed class VideoWindow : Form
         _fillItem.Checked = _fillScreen;
         _playerFlyout.SetFillActive(_fillScreen);
         UpdateCrop();
+        EmitTvPrefs();
         ShowOsd(_fillScreen ? "FILL CRT" : "ORIGINAL ASPECT");
     }
 
