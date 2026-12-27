@@ -32,12 +32,22 @@ internal abstract class LayeredFlyout : Form
     [DllImport("gdi32.dll")] private static extern nint SelectObject(nint hdc, nint hObj);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint hObj);
 
+    protected int BackAlpha { get; private set; } = 76;
+
     protected LayeredFlyout(Form owner)
     {
         Owner = owner;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
+    }
+
+    public void SetGlassAlpha(int alpha)
+    {
+        int clamped = Math.Clamp(alpha, 2, 248);
+        if (BackAlpha == clamped) return;
+        BackAlpha = clamped;
+        if (Visible) Redraw();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -192,8 +202,9 @@ internal sealed class ChannelFlyout : LayeredFlyout
 
     protected override void RenderSurface(Graphics g)
     {
-        // 70% see-through dark smoked glass backdrop (or subtle light silver wash when switched to black dots)
-        DrawDecoGlass(g, Width, Height, backAlpha: _glowing ? 76 : 165);
+        // Live see-through smoked glass backdrop driven by the GLASS slider (default 70% see-through)
+        int alpha = _glowing ? BackAlpha : Math.Clamp(BackAlpha + 90, 28, 248);
+        DrawDecoGlass(g, Width, Height, backAlpha: alpha);
         DotMatrix.Draw(g, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow,
             emphasized: true, glowing: _glowing, visibleRows: VisibleRows, drawBackdrop: !_glowing);
     }
@@ -255,6 +266,7 @@ internal sealed class ControlFlyout : LayeredFlyout
         new() { Label = "COLOUR", Accent = Color.FromArgb(216, 76, 62),  Min = 0.0f, Max = 2.0f, Default = 1.0f, Value = 1.0f },
         new() { Label = "CONTR",  Accent = Color.FromArgb(160, 214, 232), Min = 0.4f, Max = 1.8f, Default = 1.0f, Value = 1.0f },
         new() { Label = "VOL",    Accent = Color.FromArgb(106, 224, 152), Min = 0.0f, Max = 1.0f, Default = 0.8f, Value = 0.8f },
+        new() { Label = "GLASS",  Accent = Color.FromArgb(116, 218, 250), Min = 0.0f, Max = 1.0f, Default = 0.7f, Value = 0.7f },
     ];
 
     private int _dragIndex = -1;
@@ -266,10 +278,11 @@ internal sealed class ControlFlyout : LayeredFlyout
     public event Action<float, float, float>? PictureChanged;
     public event Action<int>? VolumeChanged;
     public event Action? MuteToggled;
+    public event Action<int>? GlassAlphaChanged;
 
     public ControlFlyout(Form owner) : base(owner)
     {
-        Size = new Size(288, 186);
+        Size = new Size(320, 186);
     }
 
     public void ResetPicture()
@@ -287,7 +300,7 @@ internal sealed class ControlFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private RectangleF TrackRect(int i) => new(14 + i * 68, 24, 56, 102);
+    private RectangleF TrackRect(int i) => new(14 + i * 59, 24, 54, 102);
     private RectangleF ResetRect => new(16, Height - 30, 82, 21);
     private RectangleF MuteRect => new(Width - 98, Height - 30, 82, 21);
 
@@ -299,6 +312,11 @@ internal sealed class ControlFlyout : LayeredFlyout
         {
             _muted = _sliders[3].Value <= 0.005f;
             VolumeChanged?.Invoke((int)Math.Round(_sliders[3].Value * 100));
+        }
+        else if (i == 4)
+        {
+            int alpha = Math.Clamp((int)Math.Round((1f - _sliders[4].Value) * 255f), 2, 248);
+            GlassAlphaChanged?.Invoke(alpha);
         }
         Redraw();
     }
@@ -315,11 +333,11 @@ internal sealed class ControlFlyout : LayeredFlyout
 
     protected override void RenderSurface(Graphics g)
     {
-        // 70% see-through dark smoked Art Deco backdrop; sliders and text remain 100% crisp
-        DrawDecoGlass(g, Width, Height, backAlpha: 76);
+        // Live see-through dark smoked Art Deco backdrop; sliders and text remain 100% crisp
+        DrawDecoGlass(g, Width, Height, backAlpha: BackAlpha);
 
-        using var labelFont = new Font("Consolas", 8f, FontStyle.Bold);
-        using var valFont = new Font("Consolas", 7.8f, FontStyle.Bold);
+        using var labelFont = new Font("Consolas", 7.6f, FontStyle.Bold);
+        using var valFont = new Font("Consolas", 7.6f, FontStyle.Bold);
         using var btnFont = new Font("Segoe UI", 8.0f, FontStyle.Bold);
 
         for (int i = 0; i < _sliders.Length; i++)
@@ -444,5 +462,322 @@ internal sealed class ControlFlyout : LayeredFlyout
         float step = (s.Max - s.Min) * 0.06f * (e.Delta > 0 ? 1 : -1);
         s.Value = Math.Clamp(s.Value + step, s.Min, s.Max);
         ApplySlider(hs);
+    }
+}
+
+/// <summary>Black/translucent on-screen player controls flyout opened by clicking | R O D A | on the TV bezel.</summary>
+internal sealed class PlayerFlyout : LayeredFlyout
+{
+    private enum HitKind { None, Prev, Rew, Stop, PlayPause, Fwd, Next, Scrub, Fill, Full }
+
+    private bool _playing;
+    private bool _paused;
+    private bool _seekable;
+    private bool _fillActive = true;
+    private double _position;
+    private double _length;
+    private double? _dragSeconds;
+    private double? _hoverScrubSeconds;
+    private string _title = "";
+    private HitKind _hover = HitKind.None;
+
+    public event Action? PlayPauseRequested;
+    public event Action? StopRequested;
+    public event Action? PreviousRequested;
+    public event Action? NextRequested;
+    public event Action<double>? SeekRequested;
+    public event Action<double>? SeekDeltaRequested;
+    public event Action? FillToggled;
+    public event Action? FullscreenRequested;
+
+    public PlayerFlyout(Form owner) : base(owner)
+    {
+        Size = new Size(376, 98);
+    }
+
+    public void UpdatePlayback(bool playing, bool paused, string? title, double position, double length, bool seekable)
+    {
+        _playing = playing;
+        _paused = paused;
+        _title = title ?? "";
+        _position = position;
+        _length = length;
+        _seekable = seekable;
+        if (Visible) Redraw();
+    }
+
+    public void SetFillActive(bool fill)
+    {
+        if (_fillActive == fill) return;
+        _fillActive = fill;
+        if (Visible) Redraw();
+    }
+
+    private RectangleF ScrubRect => new(16, 30, Width - 32, 18);
+    private RectangleF TransportRect(int i) => new(16 + i * 38, 56, 34, 30);
+    private RectangleF FillRect => new(Width - 118, 60, 48, 22);
+    private RectangleF FullRect => new(Width - 64, 60, 48, 22);
+
+    private HitKind HitTest(Point p)
+    {
+        if (ScrubRect.Contains(p)) return HitKind.Scrub;
+        if (FillRect.Contains(p)) return HitKind.Fill;
+        if (FullRect.Contains(p)) return HitKind.Full;
+        for (int i = 0; i < 6; i++)
+        {
+            if (TransportRect(i).Contains(p))
+                return (HitKind)(i + 1);
+        }
+        return HitKind.None;
+    }
+
+    private double SecondsAtX(float x)
+    {
+        RectangleF r = ScrubRect;
+        float norm = Math.Clamp((x - r.Left) / Math.Max(1f, r.Width), 0f, 1f);
+        return norm * _length;
+    }
+
+    private static string FormatTime(double sec)
+    {
+        int total = Math.Max(0, (int)Math.Floor(sec));
+        int h = total / 3600;
+        int m = (total % 3600) / 60;
+        int s = total % 60;
+        return h > 0 ? $"{h}:{m:D2}:{s:D2}" : $"{m:D2}:{s:D2}";
+    }
+
+    protected override void RenderSurface(Graphics g)
+    {
+        DrawDecoGlass(g, Width, Height, backAlpha: BackAlpha);
+
+        // 1. Top row: status jewel dot + now-playing title + live/timecode readout
+        Color dotCol = _playing ? Color.FromArgb(255, 84, 240, 148)
+            : _paused ? Color.FromArgb(255, 245, 190, 72)
+            : Color.FromArgb(180, 150, 160, 168);
+        using (var dotGlow = new SolidBrush(Color.FromArgb(80, dotCol)))
+            g.FillEllipse(dotGlow, 14, 10, 11, 11);
+        using (var dotBrush = new SolidBrush(dotCol))
+            g.FillEllipse(dotBrush, 16.5f, 12.5f, 6, 6);
+
+        bool canSeek = _seekable && _length > 0.5;
+        double shownPos = _dragSeconds ?? _hoverScrubSeconds ?? _position;
+        string timeText = canSeek ? $"{FormatTime(shownPos)} / {FormatTime(_length)}" : (_playing ? "LIVE" : "STOPPED");
+
+        using var titleFont = new Font("Segoe UI", 8.4f, FontStyle.Bold);
+        using var timeFont = new Font("Consolas", 8.0f, FontStyle.Bold);
+        using var btnFont = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+
+        SizeF ts = g.MeasureString(timeText, timeFont);
+        float timeX = Width - 16 - ts.Width;
+        using (var tsh = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
+            g.DrawString(timeText, timeFont, tsh, timeX + 0.8f, 10.8f);
+        Color timeCol = !canSeek && _playing ? Color.FromArgb(255, 124, 236, 255) : Color.FromArgb(245, 214, 238, 246);
+        using (var tb = new SolidBrush(timeCol))
+            g.DrawString(timeText, timeFont, tb, timeX, 10f);
+
+        string label = string.IsNullOrWhiteSpace(_title) ? "RODA PLAYER" : _title;
+        var titleRect = new RectangleF(28, 9, Math.Max(40, timeX - 36), 18);
+        using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        using (var lsh = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
+            g.DrawString(label, titleFont, lsh, new RectangleF(titleRect.X + 0.8f, titleRect.Y + 0.8f, titleRect.Width, titleRect.Height), sf);
+        using (var lb = new SolidBrush(Color.FromArgb(248, 236, 240, 244)))
+            g.DrawString(label, titleFont, lb, titleRect, sf);
+
+        // 2. Middle row: sleek cyan scrub / live bar
+        RectangleF sr = ScrubRect;
+        float barY = sr.Top + sr.Height / 2f;
+        using (var groove = new Pen(Color.FromArgb(225, 6, 9, 12), 5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawLine(groove, sr.Left + 2, barY, sr.Right - 2, barY);
+        using (var rim = new Pen(Color.FromArgb(95, 148, 200, 222), 1f))
+            g.DrawLine(rim, sr.Left + 2, barY - 2.5f, sr.Right - 2, barY - 2.5f);
+
+        if (canSeek)
+        {
+            double activePos = _dragSeconds ?? _position;
+            float frac = Math.Clamp((float)(activePos / _length), 0f, 1f);
+            float fillX = sr.Left + 2 + frac * (sr.Width - 4);
+            using (var glow = new Pen(Color.FromArgb(95, 78, 224, 255), 7f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawLine(glow, sr.Left + 2, barY, fillX, barY);
+            using (var fill = new Pen(Color.FromArgb(255, 114, 236, 255), 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawLine(fill, sr.Left + 2, barY, fillX, barY);
+
+            // Machined metallic thumb
+            var thumb = new RectangleF(fillX - 4.5f, barY - 5.5f, 9, 11);
+            using (var tBrush = new LinearGradientBrush(thumb, Color.FromArgb(250, 248, 242), Color.FromArgb(148, 152, 158), 90f))
+                g.FillRectangle(tBrush, thumb);
+            using (var tPen = new Pen(_hover == HitKind.Scrub || _dragSeconds.HasValue ? Color.White : Color.FromArgb(220, 22, 26, 30), 1f))
+                g.DrawRectangle(tPen, thumb.X, thumb.Y, thumb.Width, thumb.Height);
+        }
+        else if (_playing)
+        {
+            using var livePen = new Pen(Color.FromArgb(180, 92, 218, 248), 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(livePen, sr.Left + 4, barY, sr.Right - 4, barY);
+        }
+
+        // 3. Bottom row: pixel-sharp flat vector stereo transport glyphs + Roda | FILL | / | FULL | toggles
+        for (int i = 0; i < 6; i++)
+        {
+            HitKind kind = (HitKind)(i + 1);
+            bool disabled = !canSeek && kind is HitKind.Rew or HitKind.Fwd;
+            bool isPlay = kind == HitKind.PlayPause;
+            bool hover = !disabled && _hover == kind;
+            bool active = isPlay && _playing;
+            DrawTransportButton(g, TransportRect(i), kind, hover, active, disabled);
+        }
+
+        DrawBarMenu(g, FillRect, "FILL", _hover == HitKind.Fill, _fillActive, btnFont);
+        DrawBarMenu(g, FullRect, "FULL", _hover == HitKind.Full, active: false, btnFont);
+    }
+
+    private void DrawTransportButton(Graphics g, RectangleF r, HitKind kind, bool hover, bool active, bool disabled)
+    {
+        if (hover || active)
+        {
+            using var bg = new SolidBrush(active ? Color.FromArgb(95, 36, 134, 162) : Color.FromArgb(70, 255, 255, 255));
+            g.FillRectangle(bg, r.X + 1, r.Y + 2, r.Width - 2, r.Height - 4);
+        }
+        Color barCol = active ? Color.FromArgb(245, 114, 236, 255)
+            : hover ? Color.FromArgb(230, 240, 246, 250)
+            : disabled ? Color.FromArgb(70, 140, 144, 148)
+            : Color.FromArgb(135, 186, 190, 194);
+        using (var pen = new Pen(barCol, 1.2f))
+        {
+            g.DrawLine(pen, r.X + 1, r.Y + 4, r.X + 1, r.Bottom - 4);
+            g.DrawLine(pen, r.Right - 1, r.Y + 4, r.Right - 1, r.Bottom - 4);
+        }
+
+        Color ink = disabled ? Color.FromArgb(100, 160, 166, 172)
+            : active ? Color.FromArgb(255, 210, 252, 255)
+            : hover ? Color.White
+            : Color.FromArgb(242, 238, 232);
+        float cx = r.X + r.Width / 2f;
+        float cy = r.Y + r.Height / 2f;
+        using var sh = new SolidBrush(Color.FromArgb(180, 0, 0, 0));
+        using var br = new SolidBrush(ink);
+
+        void DrawTri(float x0, float y0, float x1, float y1, float x2, float y2)
+        {
+            g.FillPolygon(sh, [new PointF(x0 + 0.8f, y0 + 0.8f), new PointF(x1 + 0.8f, y1 + 0.8f), new PointF(x2 + 0.8f, y2 + 0.8f)]);
+            g.FillPolygon(br, [new PointF(x0, y0), new PointF(x1, y1), new PointF(x2, y2)]);
+        }
+        void DrawRect(float x, float y, float w, float h)
+        {
+            g.FillRectangle(sh, x + 0.8f, y + 0.8f, w, h);
+            g.FillRectangle(br, x, y, w, h);
+        }
+
+        switch (kind)
+        {
+            case HitKind.Prev:
+                DrawRect(cx - 7.5f, cy - 4.5f, 2f, 9f);
+                DrawTri(cx - 5f, cy, cx + 1.5f, cy - 4.5f, cx + 1.5f, cy + 4.5f);
+                DrawTri(cx + 1f, cy, cx + 7.5f, cy - 4.5f, cx + 7.5f, cy + 4.5f);
+                break;
+            case HitKind.Rew:
+                DrawTri(cx - 6.5f, cy, cx, cy - 4.5f, cx, cy + 4.5f);
+                DrawTri(cx - 0.5f, cy, cx + 6f, cy - 4.5f, cx + 6f, cy + 4.5f);
+                break;
+            case HitKind.Stop:
+                DrawRect(cx - 4.5f, cy - 4.5f, 9f, 9f);
+                break;
+            case HitKind.PlayPause:
+                if (_playing)
+                {
+                    DrawRect(cx - 4.8f, cy - 5f, 3.2f, 10f);
+                    DrawRect(cx + 1.6f, cy - 5f, 3.2f, 10f);
+                }
+                else
+                {
+                    DrawTri(cx - 4.5f, cy - 5.5f, cx + 6f, cy, cx - 4.5f, cy + 5.5f);
+                }
+                break;
+            case HitKind.Fwd:
+                DrawTri(cx - 6f, cy - 4.5f, cx + 0.5f, cy, cx - 6f, cy + 4.5f);
+                DrawTri(cx, cy - 4.5f, cx + 6.5f, cy, cx, cy + 4.5f);
+                break;
+            case HitKind.Next:
+                DrawTri(cx - 7.5f, cy - 4.5f, cx - 1f, cy, cx - 7.5f, cy + 4.5f);
+                DrawTri(cx - 1.5f, cy - 4.5f, cx + 5f, cy, cx - 1.5f, cy + 4.5f);
+                DrawRect(cx + 5.5f, cy - 4.5f, 2f, 9f);
+                break;
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        bool canSeek = _seekable && _length > 0.5;
+        if (_dragSeconds.HasValue && canSeek)
+        {
+            _dragSeconds = SecondsAtX(e.X);
+            Redraw();
+            return;
+        }
+        HitKind hit = HitTest(e.Location);
+        double? hoverSec = hit == HitKind.Scrub && canSeek ? SecondsAtX(e.X) : null;
+        if (hit != _hover || hoverSec != _hoverScrubSeconds)
+        {
+            _hover = hit;
+            _hoverScrubSeconds = hoverSec;
+            bool disabled = !canSeek && hit is HitKind.Rew or HitKind.Fwd or HitKind.Scrub;
+            Cursor = hit != HitKind.None && !disabled ? Cursors.Hand : Cursors.Default;
+            Redraw();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (!_dragSeconds.HasValue && (_hover != HitKind.None || _hoverScrubSeconds.HasValue))
+        {
+            _hover = HitKind.None;
+            _hoverScrubSeconds = null;
+            Cursor = Cursors.Default;
+            Redraw();
+        }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        bool canSeek = _seekable && _length > 0.5;
+        switch (HitTest(e.Location))
+        {
+            case HitKind.Prev: PreviousRequested?.Invoke(); break;
+            case HitKind.Rew when canSeek: SeekDeltaRequested?.Invoke(-10); break;
+            case HitKind.Stop: StopRequested?.Invoke(); break;
+            case HitKind.PlayPause: PlayPauseRequested?.Invoke(); break;
+            case HitKind.Fwd when canSeek: SeekDeltaRequested?.Invoke(10); break;
+            case HitKind.Next: NextRequested?.Invoke(); break;
+            case HitKind.Fill: FillToggled?.Invoke(); break;
+            case HitKind.Full: FullscreenRequested?.Invoke(); break;
+            case HitKind.Scrub when canSeek:
+                _dragSeconds = SecondsAtX(e.X);
+                Capture = true;
+                Redraw();
+                break;
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (_dragSeconds.HasValue)
+        {
+            double target = SecondsAtX(e.X);
+            _dragSeconds = null;
+            Capture = false;
+            SeekRequested?.Invoke(target);
+            Redraw();
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (_seekable && _length > 0.5 && ScrubRect.Contains(e.Location))
+            SeekDeltaRequested?.Invoke(e.Delta > 0 ? 5 : -5);
     }
 }

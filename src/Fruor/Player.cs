@@ -16,8 +16,10 @@ internal sealed class Player
     private readonly Action<IReadOnlyList<string>, int>? _channelsLoaded;
     private readonly Action<bool>? _muteChanged;
     private readonly Action<bool>? _subsChanged;
+    private readonly Action<bool, bool, string?, double, double, bool>? _playbackChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
+    private string[] _displayNames = Array.Empty<string>();
     private nint _vlc, _player;
     private int _index;
     private bool _wanted;      // playing was asked for, so the end of one item starts the next
@@ -30,7 +32,8 @@ internal sealed class Player
 
     public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write,
         Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null,
-        Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null)
+        Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null,
+        Action<bool, bool, string?, double, double, bool>? playbackChanged = null)
     {
         _window = window;
         _video = video;
@@ -41,6 +44,7 @@ internal sealed class Player
         _osd = osd;
         _muteChanged = muteChanged;
         _subsChanged = subsChanged;
+        _playbackChanged = playbackChanged;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -84,6 +88,7 @@ internal sealed class Player
                     displayNames[i] = c.Names != null && i < c.Names.Length && !string.IsNullOrWhiteSpace(c.Names[i])
                         ? c.Names[i]
                         : Path.GetFileNameWithoutExtension(c.Items[i]);
+                _displayNames = displayNames;
                 _channelsLoaded?.Invoke(displayNames, c.Index);
                 Start(c.Index);
                 break;
@@ -123,6 +128,16 @@ internal sealed class Player
             case "seek":
                 if (LibVlc.libvlc_media_player_is_seekable(_player) != 0)
                     LibVlc.libvlc_media_player_set_time(_player, (long)(Math.Max(0, c.Seconds) * 1000));
+                break;
+            case "seekdelta":
+                if (LibVlc.libvlc_media_player_is_seekable(_player) != 0)
+                {
+                    long cur = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player));
+                    long len = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player));
+                    long target = cur + (long)(c.Seconds * 1000);
+                    target = len > 0 ? Math.Clamp(target, 0, len) : Math.Max(0, target);
+                    LibVlc.libvlc_media_player_set_time(_player, target);
+                }
                 break;
             case "tone":
                 SetTone(c.Bass, c.Treble);
@@ -262,22 +277,31 @@ internal sealed class Player
         }
 
         nint media = _items.Count > 0 ? _items[_index] : 0;
+        bool playing = state is LibVlc.Playing or LibVlc.Opening or LibVlc.Buffering;
+        bool paused = state == LibVlc.Paused;
+        string? title = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaNowPlaying) ?? LibVlc.Meta(media, LibVlc.MetaTitle);
+        string? displayTitle = _index >= 0 && _index < _displayNames.Length && !string.IsNullOrWhiteSpace(_displayNames[_index])
+            ? _displayNames[_index] : title;
+        double position = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player) / 1000.0);
+        double length = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player) / 1000.0);
+        bool seekable = LibVlc.libvlc_media_player_is_seekable(_player) != 0;
         string now = Json(new
         {
             @event = "state",
-            playing = state is LibVlc.Playing or LibVlc.Opening or LibVlc.Buffering,
-            paused = state == LibVlc.Paused,
+            playing,
+            paused,
             index = _index,
             count = _items.Count,
-            title = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaNowPlaying) ?? LibVlc.Meta(media, LibVlc.MetaTitle),
+            title,
             artist = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaArtist),
-            position = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player) / 1000),
-            length = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player) / 1000),
-            seekable = LibVlc.libvlc_media_player_is_seekable(_player) != 0,
+            position = (long)position,
+            length = (long)length,
+            seekable,
             video,
         });
         if (now == _last) return;
         _last = now;
+        _playbackChanged?.Invoke(playing, paused, displayTitle, position, length, seekable);
         _write(now);
     }
 
@@ -315,6 +339,7 @@ internal sealed class Player
         LibVlc.libvlc_media_player_stop(_player);
         foreach (nint item in _items) LibVlc.libvlc_media_release(item);
         _items.Clear();
+        _displayNames = Array.Empty<string>();
         _index = 0;
     }
 

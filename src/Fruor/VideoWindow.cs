@@ -27,7 +27,7 @@ internal sealed class VideoWindow : Form
     private const int RimTop = 10, RimLeft = 14, RimRight = 22, RimBottom = 28;
     private const float ScreenCornerFrac = 0.036f;
 
-    private enum BezelHit { None, ChannelTab, ControlsTab, SubToggle }
+    private enum BezelHit { None, ChannelTab, ControlsTab, PlayerTab, SubToggle }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
@@ -40,6 +40,7 @@ internal sealed class VideoWindow : Form
     private readonly Panel _picture = new() { BackColor = Color.Black };
     private readonly ChannelFlyout _channelFlyout;
     private readonly ControlFlyout _controlFlyout;
+    private readonly PlayerFlyout _playerFlyout;
     private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
     private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
 
@@ -50,6 +51,7 @@ internal sealed class VideoWindow : Form
     private bool _fullscreen;
     private bool _channelOpen;
     private bool _controlOpen;
+    private bool _playerOpen;
     private bool _subsActive;
     private FormBorderStyle _savedBorder;
     private Rectangle _savedBounds;
@@ -64,6 +66,9 @@ internal sealed class VideoWindow : Form
 
     public new event Action? Closed;
     public event Action? PlayPauseRequested;
+    public event Action? StopRequested;
+    public event Action<double>? SeekRequested;
+    public event Action<double>? SeekDeltaRequested;
     public event Action<int>? StepChannelRequested;
     public event Action<int>? TuneChannelRequested;
     public event Action<float, float, float>? PictureChanged;
@@ -96,6 +101,17 @@ internal sealed class VideoWindow : Form
         _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
         _controlFlyout.VolumeChanged += v => VolumeChanged?.Invoke(v);
         _controlFlyout.MuteToggled += () => MuteRequested?.Invoke();
+        _controlFlyout.GlassAlphaChanged += SetGlassAlpha;
+
+        _playerFlyout = new PlayerFlyout(this);
+        _playerFlyout.PlayPauseRequested += () => PlayPauseRequested?.Invoke();
+        _playerFlyout.StopRequested += () => StopRequested?.Invoke();
+        _playerFlyout.PreviousRequested += () => StepChannelRequested?.Invoke(-1);
+        _playerFlyout.NextRequested += () => StepChannelRequested?.Invoke(1);
+        _playerFlyout.SeekRequested += sec => SeekRequested?.Invoke(sec);
+        _playerFlyout.SeekDeltaRequested += delta => SeekDeltaRequested?.Invoke(delta);
+        _playerFlyout.FillToggled += ToggleCrop;
+        _playerFlyout.FullscreenRequested += ToggleFullscreen;
 
         var menu = new ContextMenuStrip();
         _fullItem.Click += (_, _) => ToggleFullscreen();
@@ -105,13 +121,15 @@ internal sealed class VideoWindow : Form
         chItem.Click += (_, _) => ToggleChannelFlyout();
         var ctlItem = new ToolStripMenuItem("Controls flyout");
         ctlItem.Click += (_, _) => ToggleControlFlyout();
+        var plyItem = new ToolStripMenuItem("Player flyout");
+        plyItem.Click += (_, _) => TogglePlayerFlyout();
         var subItem = new ToolStripMenuItem("Cycle subtitles");
         subItem.Click += (_, _) => SubtitlesRequested?.Invoke();
         var resetPic = new ToolStripMenuItem("Reset picture");
         resetPic.Click += (_, _) => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); };
         var closeItem = new ToolStripMenuItem("Close TV");
         closeItem.Click += (_, _) => Close();
-        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, ctlItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
+        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
@@ -163,6 +181,16 @@ internal sealed class VideoWindow : Form
 
     public void SetMuted(bool muted) => BeginInvoke(() => _controlFlyout.SetMuted(muted));
 
+    public void SetPlaybackState(bool playing, bool paused, string? title, double position, double length, bool seekable) =>
+        BeginInvoke(() => _playerFlyout.UpdatePlayback(playing, paused, title, position, length, seekable));
+
+    private void SetGlassAlpha(int alpha)
+    {
+        _channelFlyout.SetGlassAlpha(alpha);
+        _controlFlyout.SetGlassAlpha(alpha);
+        _playerFlyout.SetGlassAlpha(alpha);
+    }
+
     public void SetSubsActive(bool active) => BeginInvoke(() =>
     {
         if (_subsActive == active) return;
@@ -189,6 +217,7 @@ internal sealed class VideoWindow : Form
     {
         if (_channelFlyout?.Visible == true) _channelFlyout.Hide();
         if (_controlFlyout?.Visible == true) _controlFlyout.Hide();
+        if (_playerFlyout?.Visible == true) _playerFlyout.Hide();
     }
 
     private void ToggleChannelFlyout()
@@ -196,7 +225,7 @@ internal sealed class VideoWindow : Form
         if (_fullscreen || _channels.Count == 0) return;
         _channelOpen = !_channelOpen;
         if (_channelOpen) { PositionFlyouts(); _channelFlyout.Show(); }
-        else _channelFlyout.Hide();
+        else { _channelFlyout.Hide(); PositionFlyouts(); }
         Invalidate();
     }
 
@@ -205,7 +234,16 @@ internal sealed class VideoWindow : Form
         if (_fullscreen) return;
         _controlOpen = !_controlOpen;
         if (_controlOpen) { PositionFlyouts(); _controlFlyout.Show(); }
-        else _controlFlyout.Hide();
+        else { _controlFlyout.Hide(); PositionFlyouts(); }
+        Invalidate();
+    }
+
+    private void TogglePlayerFlyout()
+    {
+        if (_fullscreen) return;
+        _playerOpen = !_playerOpen;
+        if (_playerOpen) { PositionFlyouts(); _playerFlyout.Show(); }
+        else _playerFlyout.Hide();
         Invalidate();
     }
 
@@ -221,6 +259,7 @@ internal sealed class VideoWindow : Form
     {
         _fillScreen = !_fillScreen;
         _fillItem.Checked = _fillScreen;
+        _playerFlyout.SetFillActive(_fillScreen);
         UpdateCrop();
         ShowOsd(_fillScreen ? "FILL CRT" : "ORIGINAL ASPECT");
     }
@@ -260,7 +299,7 @@ internal sealed class VideoWindow : Form
 
     private void PositionFlyouts()
     {
-        if (_channelFlyout == null || _controlFlyout == null) return;
+        if (_channelFlyout == null || _controlFlyout == null || _playerFlyout == null) return;
         if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) { HideFlyouts(); return; }
         Rectangle screen = ScreenBounds;
         Point origin = PointToScreen(Point.Empty);
@@ -268,17 +307,26 @@ internal sealed class VideoWindow : Form
         // Tall vertical channel raster flyout floating cleanly inside the right edge of the CRT
         int chW = Math.Clamp(ClientSize.Width / 5, 168, 224);
         int chH = Math.Max(180, screen.Height - 16);
-        _channelFlyout.Bounds = new Rectangle(
-            origin.X + screen.Right - chW - 4,
-            origin.Y + screen.Top + 8,
-            chW, chH);
+        int chX = origin.X + screen.Right - chW - 4;
+        _channelFlyout.Bounds = new Rectangle(chX, origin.Y + screen.Top + 8, chW, chH);
         if (_channelOpen && _channels.Count > 0 && !_channelFlyout.Visible) _channelFlyout.Show();
 
-        // Compact 4-slider vertical control flyout floating cleanly above the bottom-left CONTROLS tab
-        _controlFlyout.Location = new Point(
-            origin.X + screen.Left + 6,
-            origin.Y + screen.Bottom - _controlFlyout.Height - 6);
+        // Compact 5-slider vertical control flyout floating cleanly above the bottom-left | CONTROLS | tab
+        int ctlX = origin.X + screen.Left + 6;
+        _controlFlyout.Location = new Point(ctlX, origin.Y + screen.Bottom - _controlFlyout.Height - 6);
         if (_controlOpen && !_controlFlyout.Visible) _controlFlyout.Show();
+
+        // Centered black/translucent player controls flyout floating cleanly above | R O D A |
+        // Shifts neatly clear of | CONTROLS | if both are open simultaneously on a wide enough TV.
+        int plyX = origin.X + screen.Left + (screen.Width - _playerFlyout.Width) / 2;
+        if (_controlOpen)
+        {
+            int minX = ctlX + _controlFlyout.Width + 8;
+            int maxX = _channelOpen ? chX - _playerFlyout.Width - 8 : origin.X + screen.Right - _playerFlyout.Width - 6;
+            if (plyX < minX && minX <= maxX) plyX = minX;
+        }
+        _playerFlyout.Location = new Point(plyX, origin.Y + screen.Bottom - _playerFlyout.Height - 6);
+        if (_playerOpen && !_playerFlyout.Visible) _playerFlyout.Show();
     }
 
     protected override void OnMove(EventArgs e)
@@ -291,7 +339,7 @@ internal sealed class VideoWindow : Form
     {
         if (e.KeyCode == Keys.Escape)
         {
-            if (_channelOpen || _controlOpen) { _channelOpen = _controlOpen = false; HideFlyouts(); Invalidate(); e.Handled = true; }
+            if (_channelOpen || _controlOpen || _playerOpen) { _channelOpen = _controlOpen = _playerOpen = false; HideFlyouts(); Invalidate(); e.Handled = true; }
             else if (_fullscreen) { ToggleFullscreen(); e.Handled = true; }
         }
         else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
@@ -320,6 +368,7 @@ internal sealed class VideoWindow : Form
             _frameCache?.Dispose();
             _channelFlyout.Dispose();
             _controlFlyout.Dispose();
+            _playerFlyout.Dispose();
             _tip.Dispose();
             _osdTimer.Dispose();
         }
@@ -364,6 +413,16 @@ internal sealed class VideoWindow : Form
         }
     }
 
+    private RectangleF PlayerTabRect
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            float w = 114f;
+            return new RectangleF(h.Left + (h.Width - w) / 2f, h.Bottom - RimBottom + 4, w, RimBottom - 7);
+        }
+    }
+
     private RectangleF SubToggleRect
     {
         get
@@ -378,6 +437,7 @@ internal sealed class VideoWindow : Form
         if (_fullscreen) return BezelHit.None;
         if (_channels.Count > 0 && ChannelTabRect.Contains(p)) return BezelHit.ChannelTab;
         if (ControlsTabRect.Contains(p)) return BezelHit.ControlsTab;
+        if (PlayerTabRect.Contains(p)) return BezelHit.PlayerTab;
         if (SubToggleRect.Contains(p)) return BezelHit.SubToggle;
         return BezelHit.None;
     }
@@ -393,7 +453,8 @@ internal sealed class VideoWindow : Form
             string tip = hit switch
             {
                 BezelHit.ChannelTab => "Channels flyout (click to show / hide)",
-                BezelHit.ControlsTab => "Picture & volume sliders (click to show / hide)",
+                BezelHit.ControlsTab => "Picture, volume & glass sliders (click to show / hide)",
+                BezelHit.PlayerTab => "Player controls (click to show / hide)",
                 BezelHit.SubToggle => "Subtitles (click to cycle tracks)",
                 _ => "",
             };
@@ -416,6 +477,7 @@ internal sealed class VideoWindow : Form
         {
             case BezelHit.ChannelTab: ToggleChannelFlyout(); break;
             case BezelHit.ControlsTab: ToggleControlFlyout(); break;
+            case BezelHit.PlayerTab: TogglePlayerFlyout(); break;
             case BezelHit.SubToggle: SubtitlesRequested?.Invoke(); break;
         }
     }
@@ -471,10 +533,12 @@ internal sealed class VideoWindow : Form
             DrawEdgeChevron(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
         }
 
-        // Bottom-left | CONTROLS | and bottom-right | SUB | in Roda's signature | Menu | vertical-bar style
+        // Bottom-left | CONTROLS |, centered | R O D A | (player menu), and bottom-right | SUB |
         using (var menuFont = new Font("Segoe UI", 8.0f, FontStyle.Bold))
+        using (var badgeFont = new Font("Segoe UI", 9.0f, FontStyle.Bold))
         {
             LayeredFlyout.DrawBarMenu(g, ControlsTabRect, "CONTROLS", _hover == BezelHit.ControlsTab, _controlOpen, menuFont);
+            LayeredFlyout.DrawBarMenu(g, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, badgeFont);
             LayeredFlyout.DrawBarMenu(g, SubToggleRect, "SUB", _hover == BezelHit.SubToggle, _subsActive, menuFont);
         }
 
@@ -561,19 +625,6 @@ internal sealed class VideoWindow : Form
             using var recEdge = new Pen(Color.FromArgb(55, 220, 224, 228), 1.1f);
             g.FillPath(recFill, recPath);
             g.DrawPath(recEdge, recPath);
-        }
-
-        // 5. Centered vintage | R O D A | silver nameplate on the slim lower bezel rim
-        using (var badgeFont = new Font("Segoe UI", 9.5f, FontStyle.Bold))
-        {
-            const string badge = "|  R O D A  |";
-            SizeF bs = g.MeasureString(badge, badgeFont);
-            float bx = h.Left + (h.Width - bs.Width) / 2f;
-            float by = h.Bottom - RimBottom + (RimBottom - bs.Height) / 2f + 1f;
-            using var shadow = new SolidBrush(Color.FromArgb(170, 0, 0, 0));
-            using var ink = new SolidBrush(Color.FromArgb(228, 224, 214));
-            g.DrawString(badge, badgeFont, shadow, bx + 0.8f, by + 0.8f);
-            g.DrawString(badge, badgeFont, ink, bx, by);
         }
 
         return bmp;
