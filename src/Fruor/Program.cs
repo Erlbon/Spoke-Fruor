@@ -5,9 +5,10 @@ using System.Text.Json;
 
 namespace Fruor;
 
-internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, int Index = 0, string? Drive = null,
+internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, string[]?[]? Options = null, int Index = 0, string? Drive = null,
     double Seconds = 0, float Bass = 0, float Treble = 0,
-    float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null);
+    float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null,
+    bool? FavMode = null, bool? Starred = null);
 
 internal static class Program
 {
@@ -39,7 +40,7 @@ internal static class Program
         nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
-            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState);
+            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
         window.StopRequested += () => player.Send(new Command("stop"));
@@ -51,6 +52,8 @@ internal static class Program
         window.VolumeChanged += v => player.Send(new Command("volume", Volume: v));
         window.MuteRequested += () => player.Send(new Command("mute"));
         window.SubtitlesRequested += () => player.Send(new Command("subtitles"));
+        window.FavToggleRequested += () => Write("{\"event\":\"favtoggle\"}");
+        window.FavModeRequested += () => Write("{\"event\":\"favmode\"}");
 
         var playing = new Thread(() =>
         {

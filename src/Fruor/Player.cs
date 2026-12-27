@@ -17,6 +17,7 @@ internal sealed class Player
     private readonly Action<bool>? _muteChanged;
     private readonly Action<bool>? _subsChanged;
     private readonly Action<bool, bool, string?, double, double, bool>? _playbackChanged;
+    private readonly Action<bool, bool>? _favStateChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private string[] _displayNames = Array.Empty<string>();
@@ -24,6 +25,8 @@ internal sealed class Player
     private int _index;
     private bool _wanted;      // playing was asked for, so the end of one item starts the next
     private bool _raisePending;
+    private bool _videoVisible;
+    private long _startedAtMs;
     private bool _cropInitialized;
     private string? _appliedCrop;
     private float _brightness = 1f, _contrast = 1f, _saturation = 1f;
@@ -33,7 +36,8 @@ internal sealed class Player
     public Player(nint window, Action<bool, bool> video, Func<string?> cropRatio, Action<string> write,
         Action<int>? channelChanged = null, Action<IReadOnlyList<string>, int>? channelsLoaded = null,
         Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null,
-        Action<bool, bool, string?, double, double, bool>? playbackChanged = null)
+        Action<bool, bool, string?, double, double, bool>? playbackChanged = null,
+        Action<bool, bool>? favStateChanged = null)
     {
         _window = window;
         _video = video;
@@ -45,6 +49,7 @@ internal sealed class Player
         _muteChanged = muteChanged;
         _subsChanged = subsChanged;
         _playbackChanged = playbackChanged;
+        _favStateChanged = favStateChanged;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -81,8 +86,18 @@ internal sealed class Player
         {
             case "open" when c.Items is { Length: > 0 }:
                 Clear();
-                foreach (string item in c.Items)
-                    _items.Add(item.Contains("://") ? LibVlc.libvlc_media_new_location(_vlc, item) : LibVlc.libvlc_media_new_path(_vlc, item));
+                for (int i = 0; i < c.Items.Length; i++)
+                {
+                    string item = c.Items[i];
+                    nint media = item.Contains("://") ? LibVlc.libvlc_media_new_location(_vlc, item) : LibVlc.libvlc_media_new_path(_vlc, item);
+                    if (c.Options != null && i < c.Options.Length && c.Options[i] is { Length: > 0 } opts)
+                    {
+                        foreach (string rawOpt in opts)
+                            if (TrySafeMediaOption(rawOpt, out string safeOpt))
+                                LibVlc.libvlc_media_add_option(media, safeOpt);
+                    }
+                    _items.Add(media);
+                }
                 string[] displayNames = new string[c.Items.Length];
                 for (int i = 0; i < c.Items.Length; i++)
                     displayNames[i] = c.Names != null && i < c.Names.Length && !string.IsNullOrWhiteSpace(c.Names[i])
@@ -164,6 +179,9 @@ internal sealed class Player
             case "subtitles":
                 CycleSubtitles();
                 break;
+            case "favstate":
+                _favStateChanged?.Invoke(c.FavMode == true, c.Starred == true);
+                break;
         }
     }
 
@@ -225,6 +243,7 @@ internal sealed class Player
         _index = ((index % _items.Count) + _items.Count) % _items.Count;
         _wanted = true;
         _raisePending = true;
+        _startedAtMs = Environment.TickCount64;
         _channelChanged?.Invoke(_index);
         LibVlc.libvlc_media_player_stop(_player);
         LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
@@ -268,12 +287,26 @@ internal sealed class Player
             _cropInitialized = false;
             _appliedCrop = null;
         }
-        // while one item gives way to the next there is no picture for a moment; the window stays
-        if (state is not (LibVlc.Opening or LibVlc.Buffering))
+        // Keep the TV window steady while tuning/switching channels: right after stop()+play(), libVLC can
+        // briefly report Stopped, NothingSpecial, Opening, Buffering, or Playing (has_vout == 0) before video opens.
+        long sinceStart = Environment.TickCount64 - _startedAtMs;
+        bool tuning = _wanted && (state is LibVlc.NothingSpecial or LibVlc.Opening or LibVlc.Buffering
+            || (state is LibVlc.Stopped or LibVlc.Playing && !video && sinceStart < 5000));
+        if (video)
         {
-            bool raise = video && _raisePending;
+            _videoVisible = true;
+            bool raise = _raisePending;
             if (raise) _raisePending = false;
-            _video(video, raise);
+            _video(true, raise);
+        }
+        else if (!tuning)
+        {
+            _videoVisible = false;
+            _video(false, false);
+        }
+        else if (_videoVisible)
+        {
+            _video(true, false);
         }
 
         nint media = _items.Count > 0 ? _items[_index] : 0;
@@ -341,6 +374,24 @@ internal sealed class Player
         _items.Clear();
         _displayNames = Array.Empty<string>();
         _index = 0;
+    }
+
+    private static bool TrySafeMediaOption(string? raw, out string option)
+    {
+        option = "";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim().TrimStart(':');
+        if (trimmed.IndexOfAny(['\r', '\n', '\0']) >= 0) return false;
+        bool allowed = trimmed.StartsWith("http-user-agent=", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("http-referrer=", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("http-reconnect", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("http-reconnect=", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("rtsp-user=", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("rtsp-pwd=", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("network-caching=", StringComparison.OrdinalIgnoreCase);
+        if (!allowed) return false;
+        option = ":" + trimmed;
+        return true;
     }
 
     private static string Json(object value) => JsonSerializer.Serialize(value);

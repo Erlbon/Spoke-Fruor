@@ -9,7 +9,7 @@ internal static class LibVlc
     private const string Lib = "libvlc";
 
     // libvlc_state_t
-    public const int Opening = 1, Buffering = 2, Playing = 3, Paused = 4, Stopped = 5, Ended = 6, Error = 7;
+    public const int NothingSpecial = 0, Opening = 1, Buffering = 2, Playing = 3, Paused = 4, Stopped = 5, Ended = 6, Error = 7;
 
     // libvlc_meta_t
     public const int MetaTitle = 0, MetaArtist = 1, MetaNowPlaying = 12;
@@ -38,6 +38,7 @@ internal static class LibVlc
     [DllImport(Lib)] public static extern void libvlc_free(nint pointer);
     [DllImport(Lib)] public static extern nint libvlc_media_new_location(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string mrl);
     [DllImport(Lib)] public static extern nint libvlc_media_new_path(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+    [DllImport(Lib)] public static extern void libvlc_media_add_option(nint media, [MarshalAs(UnmanagedType.LPUTF8Str)] string option);
     [DllImport(Lib)] public static extern void libvlc_media_release(nint media);
     [DllImport(Lib)] public static extern int libvlc_media_parse_with_options(nint media, int flags, int timeout);
     [DllImport(Lib)] public static extern int libvlc_media_get_parsed_status(nint media);

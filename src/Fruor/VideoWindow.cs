@@ -76,6 +76,8 @@ internal sealed class VideoWindow : Form
     public event Action<int>? VolumeChanged;
     public event Action? MuteRequested;
     public event Action? SubtitlesRequested;
+    public event Action? FavToggleRequested;
+    public event Action? FavModeRequested;
 
     /// <summary>The window libVLC draws into.</summary>
     public nint Picture => _picture.Handle;
@@ -97,6 +99,8 @@ internal sealed class VideoWindow : Form
 
         _channelFlyout = new ChannelFlyout(this);
         _channelFlyout.TuneRequested += idx => TuneChannelRequested?.Invoke(idx);
+        _channelFlyout.FavModeRequested += () => FavModeRequested?.Invoke();
+        _channelFlyout.FavToggleRequested += () => FavToggleRequested?.Invoke();
 
         _controlFlyout = new ControlFlyout(this);
         _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
@@ -184,6 +188,9 @@ internal sealed class VideoWindow : Form
 
     public void SetPlaybackState(bool playing, bool paused, string? title, double position, double length, bool seekable) =>
         BeginInvoke(() => _playerFlyout.UpdatePlayback(playing, paused, title, position, length, seekable));
+
+    public void SetFavState(bool favMode, bool starred) =>
+        BeginInvoke(() => _channelFlyout.SetFavState(favMode, starred));
 
     private void SetGlassAlpha(int alpha)
     {
@@ -318,8 +325,8 @@ internal sealed class VideoWindow : Form
         // Reserve bottom clearance above PlayerFlyout when open so neither Channels nor Controls ever overlap it
         int bottomReserve = _playerOpen ? plyH + 14 : 6;
 
-        // Tall vertical channel raster flyout floating cleanly inside the right edge of the CRT
-        int chW = Math.Clamp(ClientSize.Width / 5, 168, 224);
+        // Wide vertical channel raster flyout (22 chars/row) floating cleanly inside the right edge of the CRT
+        int chW = Math.Clamp((int)(ClientSize.Width * 0.34), 260, 380);
         int chH = Math.Max(140, screen.Height - bottomReserve - 10);
         int chX = origin.X + screen.Right - chW - 4;
         _channelFlyout.Bounds = new Rectangle(chX, origin.Y + screen.Top + 8, chW, chH);

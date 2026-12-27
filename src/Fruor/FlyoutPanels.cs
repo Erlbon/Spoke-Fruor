@@ -158,8 +158,14 @@ internal sealed class ChannelFlyout : LayeredFlyout
     private int _scrollTop;
     private int _hoverRow = -1;
     private bool _glowing = true;
+    private bool _favMode;
+    private bool _starred;
+    private bool _hoverFavMode;
+    private bool _hoverStar;
 
     public event Action<int>? TuneRequested;
+    public event Action? FavModeRequested;
+    public event Action? FavToggleRequested;
 
     public ChannelFlyout(Form owner) : base(owner) { }
 
@@ -168,6 +174,14 @@ internal sealed class ChannelFlyout : LayeredFlyout
     public void SetGlowing(bool glowing)
     {
         _glowing = glowing;
+        if (Visible) Redraw();
+    }
+
+    public void SetFavState(bool favMode, bool starred)
+    {
+        if (_favMode == favMode && _starred == starred) return;
+        _favMode = favMode;
+        _starred = starred;
         if (Visible) Redraw();
     }
 
@@ -186,7 +200,7 @@ internal sealed class ChannelFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private int VisibleRows => Math.Max(6, (Height - 34) / 24);
+    private int VisibleRows => Math.Max(6, (Height - 74) / 22);
 
     private void KeepActiveInView()
     {
@@ -198,7 +212,9 @@ internal sealed class ChannelFlyout : LayeredFlyout
         _scrollTop = Math.Clamp(_scrollTop, 0, maxTop);
     }
 
-    private RectangleF MatrixArea => new(8, 8, Math.Max(20, Width - 16), Math.Max(40, Height - 16));
+    private RectangleF MatrixArea => new(8, 8, Math.Max(20, Width - 16), Math.Max(40, Height - 42));
+    private RectangleF FavModeRect => new(10, Height - 28, 72, 20);
+    private RectangleF StarRect => new(Width - 98, Height - 28, 88, 20);
 
     protected override void RenderSurface(Graphics g)
     {
@@ -207,17 +223,27 @@ internal sealed class ChannelFlyout : LayeredFlyout
         DrawDecoGlass(g, Width, Height, backAlpha: alpha);
         DotMatrix.Draw(g, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow,
             emphasized: true, glowing: _glowing, visibleRows: VisibleRows, drawBackdrop: !_glowing);
+
+        using var sep = new Pen(Color.FromArgb(80, 140, 205, 228), 1f);
+        g.DrawLine(sep, 10, Height - 33, Width - 10, Height - 33);
+        using var btnFont = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+        DrawBarMenu(g, FavModeRect, _favMode ? "FAVS" : "ALL", _hoverFavMode, _favMode, btnFont);
+        DrawBarMenu(g, StarRect, _starred ? "★ SAVED" : "☆ SAVE", _hoverStar, _starred, btnFont);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        bool hf = FavModeRect.Contains(e.Location);
+        bool hs = StarRect.Contains(e.Location);
         int shown = Math.Min(VisibleRows, Math.Max(0, _channels.Count - _scrollTop));
-        int next = DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
-        if (next != _hoverRow)
+        int next = (hf || hs) ? -1 : DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
+        if (next != _hoverRow || hf != _hoverFavMode || hs != _hoverStar)
         {
             _hoverRow = next;
-            Cursor = next >= 0 ? Cursors.Hand : Cursors.Default;
+            _hoverFavMode = hf;
+            _hoverStar = hs;
+            Cursor = (next >= 0 || hf || hs) ? Cursors.Hand : Cursors.Default;
             Redraw();
         }
     }
@@ -225,13 +251,21 @@ internal sealed class ChannelFlyout : LayeredFlyout
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverRow >= 0) { _hoverRow = -1; Cursor = Cursors.Default; Redraw(); }
+        if (_hoverRow >= 0 || _hoverFavMode || _hoverStar)
+        {
+            _hoverRow = -1;
+            _hoverFavMode = _hoverStar = false;
+            Cursor = Cursors.Default;
+            Redraw();
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        if (FavModeRect.Contains(e.Location)) { FavModeRequested?.Invoke(); return; }
+        if (StarRect.Contains(e.Location)) { FavToggleRequested?.Invoke(); return; }
         int shown = Math.Min(VisibleRows, Math.Max(0, _channels.Count - _scrollTop));
         int row = DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
         if (row >= 0) TuneRequested?.Invoke(_scrollTop + row);

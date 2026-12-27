@@ -59,7 +59,7 @@ internal static class DotMatrix
     };
 
     public const int VisibleRows = 8;
-    public const int CharsPerRow = 12;
+    public const int CharsPerRow = 22;
 
     /// <summary>Draws a round-dot raster channel listing: either glowing phosphor LED dots over smoked dark glass,
     /// or matte black perforation dots over brushed silver. Supports dynamic row counts for tall vertical flyouts.</summary>
@@ -88,10 +88,10 @@ internal static class DotMatrix
             }
         }
 
-        // Virtual dot matrix: 72 cols (12 chars * 6) x (20 + visibleRows * 9) rows
+        // Virtual dot matrix: 132 cols (22 chars * 6) x (20 + visibleRows * 9) rows
         const int cols = CharsPerRow * 6;
         int totalRows = 20 + visibleRows * 9;
-        float padX = area.Width * 0.045f;
+        float padX = area.Width * 0.032f;
         float padY = area.Height * 0.025f;
         float pitchX = (area.Width - padX * 2) / cols;
         float pitchY = (area.Height - padY * 2) / totalRows;
@@ -189,8 +189,9 @@ internal static class DotMatrix
         }
 
         int footerRow = 13 + visibleRows * 9;
-        if (scrollTop > 0) DrawText("    ^", footerRow, headerCore, headerGlow);
-        if (scrollTop + visibleRows < channels.Count) DrawText("      v", footerRow, headerCore, headerGlow);
+        int midPad = Math.Max(2, CharsPerRow / 2 - 2);
+        if (scrollTop > 0) DrawText(new string(' ', midPad) + "^", footerRow, headerCore, headerGlow);
+        if (scrollTop + visibleRows < channels.Count) DrawText(new string(' ', midPad + 2) + "v", footerRow, headerCore, headerGlow);
     }
 
     /// <summary>Maps a client Y position inside the matrix area to a visible channel row (0..visibleRows-1), or -1.</summary>
@@ -199,7 +200,7 @@ internal static class DotMatrix
         if (shownCount <= 0 || area.Height <= 0) return -1;
         const int cols = CharsPerRow * 6;
         int totalRows = 20 + visibleRows * 9;
-        float padX = area.Width * 0.045f, padY = area.Height * 0.025f;
+        float padX = area.Width * 0.032f, padY = area.Height * 0.025f;
         float pitch = Math.Min((area.Width - padX * 2) / cols, (area.Height - padY * 2) / totalRows);
         float originY = area.Y + (area.Height - pitch * totalRows) / 2f;
         int dotRow = (int)Math.Floor((y - originY) / pitch);
