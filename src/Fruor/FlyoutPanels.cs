@@ -282,7 +282,7 @@ internal sealed class ControlFlyout : LayeredFlyout
 
     public ControlFlyout(Form owner) : base(owner)
     {
-        Size = new Size(320, 186);
+        Size = new Size(348, 188);
     }
 
     public void ResetPicture()
@@ -300,7 +300,7 @@ internal sealed class ControlFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private RectangleF TrackRect(int i) => new(14 + i * 59, 24, 54, 102);
+    private RectangleF TrackRect(int i) => new(14 + i * 65, 26, 60, 100);
     private RectangleF ResetRect => new(16, Height - 30, 82, 21);
     private RectangleF MuteRect => new(Width - 98, Height - 30, 82, 21);
 
@@ -336,8 +336,8 @@ internal sealed class ControlFlyout : LayeredFlyout
         // Live see-through dark smoked Art Deco backdrop; sliders and text remain 100% crisp
         DrawDecoGlass(g, Width, Height, backAlpha: BackAlpha);
 
-        using var labelFont = new Font("Consolas", 7.6f, FontStyle.Bold);
-        using var valFont = new Font("Consolas", 7.6f, FontStyle.Bold);
+        using var labelFont = new Font("Consolas", 7.2f, FontStyle.Bold);
+        using var valFont = new Font("Consolas", 7.4f, FontStyle.Bold);
         using var btnFont = new Font("Segoe UI", 8.0f, FontStyle.Bold);
 
         for (int i = 0; i < _sliders.Length; i++)
@@ -492,7 +492,7 @@ internal sealed class PlayerFlyout : LayeredFlyout
 
     public PlayerFlyout(Form owner) : base(owner)
     {
-        Size = new Size(376, 98);
+        Size = new Size(376, 106);
     }
 
     public void UpdatePlayback(bool playing, bool paused, string? title, double position, double length, bool seekable)
@@ -513,10 +513,10 @@ internal sealed class PlayerFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private RectangleF ScrubRect => new(16, 30, Width - 32, 18);
-    private RectangleF TransportRect(int i) => new(16 + i * 38, 56, 34, 30);
-    private RectangleF FillRect => new(Width - 118, 60, 48, 22);
-    private RectangleF FullRect => new(Width - 64, 60, 48, 22);
+    private RectangleF ScrubRect => new(16, 35, Width - 32, 18);
+    private RectangleF TransportRect(int i) => new(16 + i * 38, 62, 34, 30);
+    private RectangleF FillRect => new(Width - 118, 66, 48, 22);
+    private RectangleF FullRect => new(Width - 64, 66, 48, 22);
 
     private HitKind HitTest(Point p)
     {
@@ -577,7 +577,7 @@ internal sealed class PlayerFlyout : LayeredFlyout
             g.DrawString(timeText, timeFont, tb, timeX, 10f);
 
         string label = string.IsNullOrWhiteSpace(_title) ? "RODA PLAYER" : _title;
-        var titleRect = new RectangleF(28, 9, Math.Max(40, timeX - 36), 18);
+        var titleRect = new RectangleF(28, 8, Math.Max(40, timeX - 36), 24);
         using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
         using (var lsh = new SolidBrush(Color.FromArgb(190, 0, 0, 0)))
             g.DrawString(label, titleFont, lsh, new RectangleF(titleRect.X + 0.8f, titleRect.Y + 0.8f, titleRect.Width, titleRect.Height), sf);
