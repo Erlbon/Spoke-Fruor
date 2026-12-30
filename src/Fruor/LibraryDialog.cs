@@ -50,13 +50,20 @@ internal sealed class StandaloneSession
     public void Save() => FruorStore.SaveMemory(_memoryPath, Memory);
 
     public void ApplySavedTvPrefs() =>
-        _window.SetTvPrefs(Memory.TvGlassPercent, Memory.TvFillScreen, Memory.TvGlowRaster);
+        _window.SetTvPrefs(Memory.TvGlassPercent, Memory.TvFillScreen, Memory.TvGlowRaster, Memory.TvScanlines, Memory.Silent);
 
-    public void SaveTvPrefs(int glass, bool fill, bool glow)
+    public void SaveTvPrefs(int glass, bool fill, bool glow, bool scanlines)
     {
         Memory.TvGlassPercent = Math.Clamp(glass, 0, 100);
         Memory.TvFillScreen = fill;
         Memory.TvGlowRaster = glow;
+        Memory.TvScanlines = scanlines;
+        Save();
+    }
+
+    public void SaveSilent(bool silent)
+    {
+        Memory.Silent = silent;
         Save();
     }
 

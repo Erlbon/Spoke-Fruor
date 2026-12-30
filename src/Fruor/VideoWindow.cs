@@ -15,6 +15,10 @@ internal sealed class VideoWindow : Form
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaCaptionColor = 35;
     private const int DwmwaTextColor = 36;
+    private const int WmHotkey = 0x0312;
+    private const int WmAppCommand = 0x0319;
+    private const int HkPlayPause = 1, HkNext = 2, HkPrev = 3, HkStop = 4;
+    private const uint VkMediaNext = 0xB0, VkMediaPrev = 0xB1, VkMediaStop = 0xB2, VkMediaPlayPause = 0xB3;
     private static readonly nint HwndTopmost = new(-1);
     private static readonly nint HwndNoTopmost = new(-2);
     private const uint SwpNoSize = 0x0001;
@@ -35,6 +39,12 @@ internal sealed class VideoWindow : Form
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int cx, int cy, uint flags);
 
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(nint hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(nint hWnd, int id);
+
     private static readonly Bitmap? FrontPlate = LoadPlate();
 
     private readonly bool _standalone;
@@ -44,6 +54,7 @@ internal sealed class VideoWindow : Form
     private readonly ControlFlyout _controlFlyout;
     private readonly PlayerFlyout _playerFlyout;
     private readonly CrtWarmupOverlay _crtOverlay;
+    private readonly ScanlinesOverlay _scanlinesOverlay;
     private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
     private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
 
@@ -56,6 +67,9 @@ internal sealed class VideoWindow : Form
     private bool _controlOpen;
     private bool _playerOpen;
     private bool _subsActive;
+    private bool _scanlines;
+    private bool _crtSoundsEnabled = true;
+    private bool _hotkeysRegistered;
     private bool _powerOffFinished;
     private FormBorderStyle _savedBorder;
     private Rectangle _savedBounds;
@@ -68,6 +82,8 @@ internal sealed class VideoWindow : Form
     private readonly ToolStripMenuItem _fillItem = new("Fill CRT (crop bars)") { Checked = true };
     private readonly ToolStripMenuItem _fullItem = new("Fullscreen (F / double-click)");
     private readonly ToolStripMenuItem _glowGrilleItem = new("Glowing raster dots (G)") { Checked = true };
+    private readonly ToolStripMenuItem _scanlinesItem = new("CRT scanlines (S)");
+    private readonly ToolStripMenuItem _crtSoundsItem = new("CRT power sounds") { Checked = true };
 
     public new event Action? Closed;
     public event Action? PlayPauseRequested;
@@ -84,7 +100,9 @@ internal sealed class VideoWindow : Form
     public event Action? FavModeRequested;
     public event Action? LibraryRequested;
     public event Action<string, int>? TrackerActionRequested;
-    public event Action<int, bool, bool>? TvPrefsChanged;
+    public event Action<int>? SleepTimerRequested;
+    public event Action<bool>? CrtSoundsChanged;
+    public event Action<int, bool, bool, bool>? TvPrefsChanged;
 
     /// <summary>The window libVLC draws into.</summary>
     public nint Picture => _picture.Handle;
@@ -128,11 +146,27 @@ internal sealed class VideoWindow : Form
         _playerFlyout.FullscreenRequested += ToggleFullscreen;
 
         _crtOverlay = new CrtWarmupOverlay(this);
+        _scanlinesOverlay = new ScanlinesOverlay(this);
 
         var menu = new ContextMenuStrip();
         _fullItem.Click += (_, _) => ToggleFullscreen();
         _fillItem.Click += (_, _) => ToggleCrop();
         _glowGrilleItem.Click += (_, _) => ToggleGrilleStyle();
+        _scanlinesItem.Click += (_, _) => ToggleScanlines();
+        _crtSoundsItem.Click += (_, _) =>
+        {
+            _crtSoundsEnabled = !_crtSoundsEnabled;
+            _crtSoundsItem.Checked = _crtSoundsEnabled;
+            CrtSoundsChanged?.Invoke(_crtSoundsEnabled);
+            ShowOsd(_crtSoundsEnabled ? "CRT SOUNDS ON" : "CRT SOUNDS OFF");
+        };
+        var sleepMenu = new ToolStripMenuItem("Sleep timer");
+        foreach (int mins in new[] { 0, 15, 30, 60, 90 })
+        {
+            var mi = new ToolStripMenuItem(mins == 0 ? "Off" : $"{mins} min");
+            mi.Click += (_, _) => SleepTimerRequested?.Invoke(mins);
+            sleepMenu.DropDownItems.Add(mi);
+        }
         var chItem = new ToolStripMenuItem("Channels flyout");
         chItem.Click += (_, _) => ToggleChannelFlyout();
         var guideItem = new ToolStripMenuItem("TV Guide (E)");
@@ -154,7 +188,7 @@ internal sealed class VideoWindow : Form
             menu.Items.Add(libItem);
             menu.Items.Add(new ToolStripSeparator());
         }
-        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, guideItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
+        menu.Items.AddRange([_fullItem, _fillItem, _scanlinesItem, _glowGrilleItem, _crtSoundsItem, sleepMenu, new ToolStripSeparator(), chItem, guideItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
@@ -180,6 +214,36 @@ internal sealed class VideoWindow : Form
         _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
         _ = DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
         _ = DwmSetWindowAttribute(Handle, DwmwaTextColor, ref textColor, sizeof(int));
+        if (_standalone && !_hotkeysRegistered)
+        {
+            _hotkeysRegistered = true;
+            _ = RegisterHotKey(Handle, HkPlayPause, 0, VkMediaPlayPause);
+            _ = RegisterHotKey(Handle, HkNext, 0, VkMediaNext);
+            _ = RegisterHotKey(Handle, HkPrev, 0, VkMediaPrev);
+            _ = RegisterHotKey(Handle, HkStop, 0, VkMediaStop);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmHotkey)
+        {
+            int id = (int)m.WParam;
+            if (id == HkPlayPause) PlayPauseRequested?.Invoke();
+            else if (id == HkNext) StepChannelRequested?.Invoke(1);
+            else if (id == HkPrev) StepChannelRequested?.Invoke(-1);
+            else if (id == HkStop) StopRequested?.Invoke();
+            return;
+        }
+        if (m.Msg == WmAppCommand)
+        {
+            int cmd = ((int)m.LParam >> 16) & 0xFFF;
+            if (cmd == 14) { PlayPauseRequested?.Invoke(); m.Result = 1; return; }      // APPCOMMAND_MEDIA_PLAY_PAUSE
+            if (cmd == 11) { StepChannelRequested?.Invoke(1); m.Result = 1; return; }   // APPCOMMAND_MEDIA_NEXTTRACK
+            if (cmd == 12) { StepChannelRequested?.Invoke(-1); m.Result = 1; return; }  // APPCOMMAND_MEDIA_PREVIOUSTRACK
+            if (cmd == 13) { StopRequested?.Invoke(); m.Result = 1; return; }           // APPCOMMAND_MEDIA_STOP
+        }
+        base.WndProc(ref m);
     }
 
     public void ShowPicture(bool wanted, bool raise) => BeginInvoke(() =>
@@ -226,6 +290,7 @@ internal sealed class VideoWindow : Form
     private void TriggerPowerOn()
     {
         if (!Visible || WindowState == FormWindowState.Minimized) return;
+        CrtSounds.PlayPowerOn(_crtSoundsEnabled);
         var (rect, radius) = CrtOverlayGeometry();
         _crtOverlay.PlayOn(rect, radius);
     }
@@ -233,6 +298,8 @@ internal sealed class VideoWindow : Form
     private void TriggerPowerOff(Action onFinished)
     {
         if (!Visible || WindowState == FormWindowState.Minimized) { onFinished(); return; }
+        CrtSounds.PlayPowerOff(_crtSoundsEnabled);
+        if (_scanlinesOverlay.Visible) _scanlinesOverlay.Hide();
         var (rect, radius) = CrtOverlayGeometry();
         _crtOverlay.PlayOff(rect, radius, onFinished);
     }
@@ -281,7 +348,7 @@ internal sealed class VideoWindow : Form
         }
     }
 
-    public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster) => BeginInvoke(() =>
+    public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster, bool? scanlines = null, bool? silent = null) => BeginInvoke(() =>
     {
         int clamped = Math.Clamp(glassPercent, 0, 100);
         int alpha = Math.Clamp((int)Math.Round((100 - clamped) * 2.55f), 2, 248);
@@ -293,10 +360,30 @@ internal sealed class VideoWindow : Form
         UpdateCrop();
         _channelFlyout.SetGlowing(glowRaster);
         _glowGrilleItem.Checked = glowRaster;
+        if (scanlines.HasValue)
+        {
+            _scanlines = scanlines.Value;
+            _scanlinesItem.Checked = _scanlines;
+            PositionFlyouts();
+        }
+        if (silent.HasValue)
+        {
+            _crtSoundsEnabled = !silent.Value;
+            _crtSoundsItem.Checked = _crtSoundsEnabled;
+        }
     });
 
     private void EmitTvPrefs(int? glassPercent = null) =>
-        TvPrefsChanged?.Invoke(glassPercent ?? _controlFlyout.GlassPercent, _fillScreen, _channelFlyout.IsGlowing);
+        TvPrefsChanged?.Invoke(glassPercent ?? _controlFlyout.GlassPercent, _fillScreen, _channelFlyout.IsGlowing, _scanlines);
+
+    private void ToggleScanlines()
+    {
+        _scanlines = !_scanlines;
+        _scanlinesItem.Checked = _scanlines;
+        PositionFlyouts();
+        EmitTvPrefs();
+        ShowOsd(_scanlines ? "SCANLINES ON" : "SCANLINES OFF");
+    }
 
     private void SetGlassAlpha(int alpha)
     {
@@ -335,6 +422,7 @@ internal sealed class VideoWindow : Form
         if (_channelFlyout?.Visible == true) _channelFlyout.Hide();
         if (_controlFlyout?.Visible == true) _controlFlyout.Hide();
         if (_playerFlyout?.Visible == true) _playerFlyout.Hide();
+        if (_scanlinesOverlay?.Visible == true) _scanlinesOverlay.Hide();
     }
 
     private void ToggleChannelFlyout()
@@ -470,6 +558,20 @@ internal sealed class VideoWindow : Form
             var (rect, radius) = CrtOverlayGeometry();
             _crtOverlay.SyncBounds(rect, radius);
         }
+        if (_scanlinesOverlay != null)
+        {
+            bool wantScanlines = _scanlines && Visible && WindowState != FormWindowState.Minimized && !_stage.Visible && _crtOverlay?.IsPoweringOff != true;
+            if (wantScanlines)
+            {
+                var (rect, radius) = CrtOverlayGeometry();
+                _scanlinesOverlay.SyncBounds(rect, radius);
+                if (!_scanlinesOverlay.Visible) _scanlinesOverlay.Show();
+            }
+            else if (_scanlinesOverlay.Visible)
+            {
+                _scanlinesOverlay.Hide();
+            }
+        }
     }
 
     protected override void OnMove(EventArgs e)
@@ -488,6 +590,7 @@ internal sealed class VideoWindow : Form
         else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
         else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
+        else if (e.KeyCode == Keys.S) { ToggleScanlines(); e.Handled = true; }
         else if (e.KeyCode == Keys.E) { ToggleGuideMode(); e.Handled = true; }
         else if (e.KeyCode == Keys.L && _stage.HasContent) { _stage.ToggleSecondaryView(); e.Handled = true; }
         else if (e.KeyCode == Keys.A && _stage.HasContent) { TrackerActionRequested?.Invoke("amiga", 0); e.Handled = true; }
@@ -542,7 +645,16 @@ internal sealed class VideoWindow : Form
     {
         if (disposing)
         {
+            if (_hotkeysRegistered && IsHandleCreated)
+            {
+                _hotkeysRegistered = false;
+                _ = UnregisterHotKey(Handle, HkPlayPause);
+                _ = UnregisterHotKey(Handle, HkNext);
+                _ = UnregisterHotKey(Handle, HkPrev);
+                _ = UnregisterHotKey(Handle, HkStop);
+            }
             _frameCache?.Dispose();
+            _scanlinesOverlay.Dispose();
             _crtOverlay.Dispose();
             _channelFlyout.Dispose();
             _controlFlyout.Dispose();

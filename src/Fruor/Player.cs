@@ -21,12 +21,13 @@ internal sealed class Player
     private readonly Action<bool>? _subsChanged;
     private readonly Action<bool, bool, string?, double, double, bool>? _playbackChanged;
     private readonly Action<bool, bool>? _favStateChanged;
-    private readonly Action<int, bool, bool>? _tvPrefsLoaded;
+    private readonly Action<int, bool, bool, bool?, bool?>? _tvPrefsLoaded;
     private readonly Action<IReadOnlyList<EpgItem>>? _epgLoaded;
     private readonly Action<MusicStageState?>? _musicChanged;
     private readonly Action<TrackerSnapshot?>? _trackerChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
+    private readonly bool _loudnessNorm;
     private string[] _displayNames = Array.Empty<string>();
     private nint _vlc, _player;
     private int _index;
@@ -37,6 +38,9 @@ internal sealed class Player
     private bool _showMusicCrt;
     private bool _onlineLyrics = true;
     private long _startedAtMs;
+    private long _sleepAtMs;
+    private int _sleepBaseVol = 85;
+    private bool _sleepFading;
     private double? _pendingStartAt;
     private bool _cropInitialized;
     private string? _appliedCrop;
@@ -49,16 +53,18 @@ internal sealed class Player
         Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null,
         Action<bool, bool, string?, double, double, bool>? playbackChanged = null,
         Action<bool, bool>? favStateChanged = null,
-        Action<int, bool, bool>? tvPrefsLoaded = null,
+        Action<int, bool, bool, bool?, bool?>? tvPrefsLoaded = null,
         Action<IReadOnlyList<EpgItem>>? epgLoaded = null,
         Action<MusicStageState?>? musicChanged = null,
         Action<TrackerSnapshot?>? trackerChanged = null,
         string? soundFontPath = null,
-        bool showMusicCrt = false)
+        bool showMusicCrt = false,
+        bool loudnessNorm = true)
     {
         _window = window;
         _soundFont = soundFontPath;
         _showMusicCrt = showMusicCrt;
+        _loudnessNorm = loudnessNorm;
         _video = video;
         _cropRatio = cropRatio;
         _write = write;
@@ -79,7 +85,7 @@ internal sealed class Player
 
     public void Run()
     {
-        _vlc = LibVlc.CreateInstance(_soundFont);
+        _vlc = LibVlc.CreateInstance(_soundFont, _loudnessNorm);
         if (_vlc == 0) throw new InvalidOperationException("VLC's engine did not start.");
         _player = LibVlc.libvlc_media_player_new(_vlc);
         LibVlc.libvlc_media_player_set_hwnd(_player, _window);
@@ -201,7 +207,27 @@ internal sealed class Player
                 }
                 break;
             case "tone":
-                SetTone(c.Bass, c.Treble);
+                SetTone(c.Bass, c.Treble, c.Preset);
+                break;
+            case "sleep":
+                if (c.Seconds <= 0)
+                {
+                    _sleepAtMs = 0;
+                    if (_sleepFading)
+                    {
+                        _sleepFading = false;
+                        _tracker.SetVolume(_sleepBaseVol);
+                        LibVlc.libvlc_audio_set_volume(_player, _sleepBaseVol);
+                    }
+                    _osd?.Invoke("SLEEP TIMER OFF");
+                }
+                else
+                {
+                    _sleepAtMs = Environment.TickCount64 + (long)(c.Seconds * 1000);
+                    _sleepFading = false;
+                    int mins = Math.Max(1, (int)Math.Round(c.Seconds / 60.0));
+                    _osd?.Invoke($"SLEEP TIMER: {mins} MIN");
+                }
                 break;
             case "picture":
                 _brightness = Math.Clamp(c.Brightness ?? _brightness, 0.4f, 1.8f);
@@ -233,7 +259,7 @@ internal sealed class Player
             case "tvprefs":
                 if (c.ShowMusic.HasValue) _showMusicCrt = c.ShowMusic.Value;
                 if (c.OnlineLyrics.HasValue) _onlineLyrics = c.OnlineLyrics.Value;
-                _tvPrefsLoaded?.Invoke(c.Glass ?? 70, c.Fill ?? true, c.Glow ?? true);
+                _tvPrefsLoaded?.Invoke(c.Glass ?? 70, c.Fill ?? true, c.Glow ?? true, c.Scanlines, c.Silent);
                 break;
             case "tracker":
                 if (_usingTracker)
@@ -342,8 +368,18 @@ internal sealed class Player
         LibVlc.libvlc_media_player_play(_player);
     }
 
-    private void SetTone(float bass, float treble)
+    private void SetTone(float bass, float treble, string? preset = null)
     {
+        float[]? curve = Tone.PresetBands(preset);
+        if (curve != null)
+        {
+            nint eq = LibVlc.libvlc_audio_equalizer_new_from_preset(0);
+            for (uint i = 0; i < curve.Length; i++)
+                LibVlc.libvlc_audio_equalizer_set_amp_at_index(eq, curve[i], i);
+            LibVlc.libvlc_media_player_set_equalizer(_player, eq);
+            LibVlc.libvlc_audio_equalizer_release(eq);
+            return;
+        }
         if (bass == 0 && treble == 0)
         {
             LibVlc.libvlc_media_player_set_equalizer(_player, 0);
@@ -356,8 +392,42 @@ internal sealed class Player
         LibVlc.libvlc_audio_equalizer_release(flat);
     }
 
+    private void TickSleepTimer()
+    {
+        if (_sleepAtMs <= 0) return;
+        long remainMs = _sleepAtMs - Environment.TickCount64;
+        if (remainMs <= 0)
+        {
+            _sleepAtMs = 0;
+            _sleepFading = false;
+            _wanted = false;
+            if (_usingTracker) { _tracker.Stop(); _usingTracker = false; _trackerChanged?.Invoke(null); }
+            _musicChanged?.Invoke(null);
+            LibVlc.libvlc_media_player_stop(_player);
+            _tracker.SetVolume(_sleepBaseVol);
+            LibVlc.libvlc_audio_set_volume(_player, _sleepBaseVol);
+            _osd?.Invoke("GOOD NIGHT");
+            _videoVisible = false;
+            _video(false, false);
+            return;
+        }
+        if (remainMs <= 30_000)
+        {
+            if (!_sleepFading)
+            {
+                _sleepFading = true;
+                int v = LibVlc.libvlc_audio_get_volume(_player);
+                _sleepBaseVol = v is > 0 and <= 100 ? v : 85;
+            }
+            int scaled = Math.Clamp((int)Math.Round(_sleepBaseVol * (remainMs / 30_000.0)), 0, 100);
+            _tracker.SetVolume(scaled);
+            LibVlc.libvlc_audio_set_volume(_player, scaled);
+        }
+    }
+
     private void Tick()
     {
+        TickSleepTimer();
         if (_usingTracker)
         {
             if (_wanted && _tracker.Ended)
@@ -583,6 +653,14 @@ internal sealed class Player
 /// <summary>Bass and treble knobs, in decibels, on libVLC's ten equalizer bands (60 Hz to 16 kHz).</summary>
 internal static class Tone
 {
+    public static float[]? PresetBands(string? preset) => (preset ?? "").Trim().ToLowerInvariant() switch
+    {
+        "loudness" => [4.5f, 3.5f, 1.5f, 0f, -0.5f, 0f, 1.0f, 2.0f, 3.0f, 3.5f],
+        "vinyl"    => [3.5f, 3.0f, 1.5f, 0.5f, 0f, -0.5f, -1.0f, -1.8f, -2.5f, -3.0f],
+        "latenight"=> [-4.0f, -2.5f, 0f, 1.5f, 2.5f, 2.5f, 1.5f, 0f, -1.5f, -2.0f],
+        _ => null,
+    };
+
     public static IEnumerable<(uint Band, float Amp)> Bands(float bass, float treble)
     {
         yield return (0, bass);

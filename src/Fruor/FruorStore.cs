@@ -174,11 +174,15 @@ internal sealed class FruorMemory
     public Dictionary<string, CategoryFilter> CategoryFilters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ResumeEntry> ResumePositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int Channel { get; set; }
+    public bool Silent { get; set; }
     public int TvGlassPercent { get; set; } = 70;
     public bool TvFillScreen { get; set; } = true;
     public bool TvGlowRaster { get; set; } = true;
+    public bool TvScanlines { get; set; }
     public bool ShowTvForMusic { get; set; }
     public bool OnlineLyrics { get; set; } = true;
+    public bool LoudnessNorm { get; set; } = true;
+    public string? EqPreset { get; set; }
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

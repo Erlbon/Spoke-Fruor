@@ -33,12 +33,18 @@ internal static class LibVlc
         finally { libvlc_free(text); }
     }
 
-    public static nint CreateInstance(string? soundFontPath)
+    public static nint CreateInstance(string? soundFontPath, bool loudnessNorm = true)
     {
-        if (string.IsNullOrWhiteSpace(soundFontPath) || !File.Exists(soundFontPath))
-            return libvlc_new(0, 0);
-        string[] args = ["--soundfont=" + soundFontPath];
-        return libvlc_new(args.Length, args);
+        var args = new List<string>();
+        if (!string.IsNullOrWhiteSpace(soundFontPath) && File.Exists(soundFontPath))
+            args.Add("--soundfont=" + soundFontPath);
+        if (loudnessNorm)
+        {
+            args.Add("--audio-replay-gain-mode=track");
+            args.Add("--audio-replay-gain-preamp=0");
+            args.Add("--audio-replay-gain-default=-4");
+        }
+        return args.Count == 0 ? libvlc_new(0, 0) : libvlc_new(args.Count, args.ToArray());
     }
 
     [DllImport(Lib)] public static extern nint libvlc_new(int argc, nint argv);

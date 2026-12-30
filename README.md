@@ -27,11 +27,12 @@ input closes. Fields are only added.
 | `disc` | `drive` (`D:`), `index` | Plays an audio CD |
 | `play`, `pause`, `playpause`, `stop`, `next`, `previous` | | Transport controls |
 | `seek`, `seekdelta` | `seconds` | Absolute or relative seek when seekable |
-| `tone` | `bass`, `treble` (decibels, -12 to 12) | Equalizer tone |
+| `tone` | `bass`, `treble` (decibels, -12 to 12), `preset` (`flat`, `loudness`, `vinyl`, `latenight`) | Equalizer tone & vintage receiver EQ presets |
+| `sleep` | `seconds` (`0` = off) | Bedside sleep timer (30 s fade-out → CRT power-off collapse) |
 | `picture` | `brightness`, `contrast`, `saturation` | Live video colour adjustments |
 | `volume`, `mute`, `subtitles` | `volume` (0–100) | Audio & subtitle track cycling |
 | `favstate` | `favMode`, `starred` | Syncs channel flyout Favourites state |
-| `tvprefs` | `glass` (0–100), `fill`, `glow`, `showMusic` (optional), `onlineLyrics` (optional) | Restores TV flyout & CRT music/lyrics preferences |
+| `tvprefs` | `glass` (0–100), `fill`, `glow`, `scanlines` (optional), `silent` (optional), `showMusic` (optional), `onlineLyrics` (optional) | Restores TV flyout, scanlines, CRT power sounds & music/lyrics preferences |
 | `tracker` | `drive` (`amiga`, `mute`, `solo`), `index` (channel) | Controls `libopenmpt` Amiga 500 filter & per-channel mute/solo |
 | `quit` | | Exits cleanly |
 
