@@ -1,9 +1,18 @@
 # Spoke-Fruor
 
-The player behind Roda's tape and CD deck: files, folders, audio CDs, internet radio and IPTV streams, with sound and
-video, through VLC's engine (libVLC). Spoke-Fruor is a program of its own (`fruor.exe`); Roda loads none of its code.
+A standalone 1968 walnut-and-chrome television and media Spoke for Roda, and the playback engine behind Roda's Media
+room receiver deck: local files, folders, audio CDs, internet radio, M3U playlists, and Xtream Codes Live TV & Movies,
+through VLC's engine (libVLC). Spoke-Fruor is a program of its own (`fruor.exe`); Roda loads none of its code.
 
-## For Roda
+## Standalone mode
+
+    fruor.exe [file-or-url ...]
+
+When launched without `--vlc` (for example from Roda's Spokes page or directly), `fruor.exe` locates `libvlc.dll`
+automatically, opens the walnut TV window, shares saved Favourites, playlists, Xtream credentials, and TV preferences
+with Roda's Media deck, and provides a built-in Library window (`O` key or the bottom-left folder tab).
+
+## For Roda (pipe mode)
 
     fruor.exe --vlc <folder holding libvlc.dll>
 
@@ -12,21 +21,33 @@ input closes. Fields are only added.
 
 | Command | Fields | What |
 |---|---|---|
-| `open` | `items` (paths or URLs), `index` | Plays the list from `index` |
+| `open` | `items` (paths or URLs), `names` (optional), `options` (optional per-item VLC options), `index` | Plays the list from `index` |
+| `jump` | `index` | Tunes directly to an item in the loaded list |
 | `disc` | `drive` (`D:`), `index` | Plays an audio CD |
-| `play`, `pause`, `stop`, `next`, `previous` | | |
-| `seek` | `seconds` | When the item can be wound |
-| `tone` | `bass`, `treble` (decibels, -12 to 12) | |
-| `quit` | | |
+| `play`, `pause`, `playpause`, `stop`, `next`, `previous` | | Transport controls |
+| `seek`, `seekdelta` | `seconds` | Absolute or relative seek when seekable |
+| `tone` | `bass`, `treble` (decibels, -12 to 12) | Equalizer tone |
+| `picture` | `brightness`, `contrast`, `saturation` | Live video colour adjustments |
+| `volume`, `mute`, `subtitles` | `volume` (0–100) | Audio & subtitle track cycling |
+| `favstate` | `favMode`, `starred` | Syncs channel flyout Favourites state |
+| `tvprefs` | `glass` (0–100), `fill`, `glow` | Restores TV flyout glass opacity, fill mode, and raster style |
+| `quit` | | Exits cleanly |
 
 | Event | Fields |
 |---|---|
 | `ready` | |
 | `state` | `playing`, `paused`, `index`, `count`, `title`, `artist`, `position`, `length` (seconds), `seekable`, `video` |
+| `favtoggle` | User toggled favourite on the current channel from the TV flyout |
+| `favmode` | User toggled `ALL` / `FAVS` from the TV flyout |
+| `tvprefs` | `glass`, `fill`, `glow` |
 | `error` | `text` |
 
-A film's picture shows in a window of its own, titled "Roda deck", on the screen of a drawn wooden television.
-Closing the window stops the film.
+## Packaging
+
+    pwsh -File pack.ps1
+
+Builds both the self-contained archive (`Spoke-Fruor-<ver>-win-x64.zip`) and the framework-dependent archive
+(`Spoke-Fruor-<ver>-win-x64-net10.zip`) for Roda's shared .NET 10 runtime, plus `SHA256SUMS` under `release/`.
 
 ## Licence
 

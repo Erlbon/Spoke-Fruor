@@ -27,7 +27,7 @@ internal sealed class VideoWindow : Form
     private const int RimTop = 10, RimLeft = 14, RimRight = 22, RimBottom = 28;
     private const float ScreenCornerFrac = 0.036f;
 
-    private enum BezelHit { None, ChannelTab, ControlsTab, PlayerTab, SubToggle }
+    private enum BezelHit { None, ChannelTab, ControlsTab, LibraryTab, PlayerTab, SubToggle }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
@@ -37,6 +37,7 @@ internal sealed class VideoWindow : Form
 
     private static readonly Bitmap? FrontPlate = LoadPlate();
 
+    private readonly bool _standalone;
     private readonly Panel _picture = new() { BackColor = Color.Black };
     private readonly ChannelFlyout _channelFlyout;
     private readonly ControlFlyout _controlFlyout;
@@ -78,6 +79,7 @@ internal sealed class VideoWindow : Form
     public event Action? SubtitlesRequested;
     public event Action? FavToggleRequested;
     public event Action? FavModeRequested;
+    public event Action? LibraryRequested;
     public event Action<int, bool, bool>? TvPrefsChanged;
 
     /// <summary>The window libVLC draws into.</summary>
@@ -86,9 +88,10 @@ internal sealed class VideoWindow : Form
     /// <summary>Current W:H aspect ratio of the curved CRT opening (or null when letterbox fit is chosen).</summary>
     public string? CropRatio => _cropRatio;
 
-    public VideoWindow()
+    public VideoWindow(bool standalone = false)
     {
-        Text = "Roda deck";
+        _standalone = standalone;
+        Text = standalone ? "Spoke-Fruor" : "Roda deck";
         ClientSize = new Size(1060, 650);   // compact widescreen walnut TV (~75% pure video area)
         MinimumSize = new Size(520, 330);
         StartPosition = FormStartPosition.CenterScreen;
@@ -133,8 +136,15 @@ internal sealed class VideoWindow : Form
         subItem.Click += (_, _) => SubtitlesRequested?.Invoke();
         var resetPic = new ToolStripMenuItem("Reset picture");
         resetPic.Click += (_, _) => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); };
-        var closeItem = new ToolStripMenuItem("Close TV");
+        var closeItem = new ToolStripMenuItem(_standalone ? "Exit" : "Close TV");
         closeItem.Click += (_, _) => Close();
+        if (_standalone)
+        {
+            var libItem = new ToolStripMenuItem("Open library... (O)");
+            libItem.Click += (_, _) => LibraryRequested?.Invoke();
+            menu.Items.Add(libItem);
+            menu.Items.Add(new ToolStripSeparator());
+        }
         menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
@@ -145,7 +155,7 @@ internal sealed class VideoWindow : Form
         Controls.Add(_picture);
     }
 
-    protected override bool ShowWithoutActivation => true;
+    protected override bool ShowWithoutActivation => !_standalone;
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -160,6 +170,13 @@ internal sealed class VideoWindow : Form
 
     public void ShowPicture(bool wanted, bool raise) => BeginInvoke(() =>
     {
+        if (_standalone)
+        {
+            if (wanted && WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (wanted && raise && !Visible) Show();
+            PositionFlyouts();
+            return;
+        }
         if (wanted)
         {
             bool wasHidden = !Visible;
@@ -375,13 +392,19 @@ internal sealed class VideoWindow : Form
         else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
         else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
+        else if (_standalone && e.KeyCode == Keys.O) { LibraryRequested?.Invoke(); e.Handled = true; }
         else if (e.KeyCode == Keys.Space) { PlayPauseRequested?.Invoke(); e.Handled = true; }
         base.OnKeyDown(e);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (e.CloseReason == CloseReason.UserClosing)
+        if (_standalone)
+        {
+            HideFlyouts();
+            Closed?.Invoke();
+        }
+        else if (e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
             HideFlyouts();
@@ -443,6 +466,15 @@ internal sealed class VideoWindow : Form
         }
     }
 
+    private RectangleF LibraryTabRect
+    {
+        get
+        {
+            Rectangle h = HousingBounds;
+            return new RectangleF(h.Left + RimLeft + 46, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
+        }
+    }
+
     private RectangleF PlayerTabRect
     {
         get
@@ -467,6 +499,7 @@ internal sealed class VideoWindow : Form
         if (_fullscreen) return BezelHit.None;
         if (_channels.Count > 0 && ChannelTabRect.Contains(p)) return BezelHit.ChannelTab;
         if (ControlsTabRect.Contains(p)) return BezelHit.ControlsTab;
+        if (_standalone && LibraryTabRect.Contains(p)) return BezelHit.LibraryTab;
         if (PlayerTabRect.Contains(p)) return BezelHit.PlayerTab;
         if (SubToggleRect.Contains(p)) return BezelHit.SubToggle;
         return BezelHit.None;
@@ -484,6 +517,7 @@ internal sealed class VideoWindow : Form
             {
                 BezelHit.ChannelTab => "Channels flyout (click to show / hide)",
                 BezelHit.ControlsTab => "Picture, volume & glass sliders (click to show / hide)",
+                BezelHit.LibraryTab => "Open library (O) — Live TV, Movies, Favourites & files",
                 BezelHit.PlayerTab => "Player controls (click to show / hide)",
                 BezelHit.SubToggle => "Subtitles (click to cycle tracks)",
                 _ => "",
@@ -507,6 +541,7 @@ internal sealed class VideoWindow : Form
         {
             case BezelHit.ChannelTab: ToggleChannelFlyout(); break;
             case BezelHit.ControlsTab: ToggleControlFlyout(); break;
+            case BezelHit.LibraryTab: LibraryRequested?.Invoke(); break;
             case BezelHit.PlayerTab: TogglePlayerFlyout(); break;
             case BezelHit.SubToggle: SubtitlesRequested?.Invoke(); break;
         }
@@ -563,8 +598,10 @@ internal sealed class VideoWindow : Form
             DrawEdgeChevron(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
         }
 
-        // Bottom-left | sliders icon |, centered | R O D A | (player menu), and bottom-right | subs icon |
+        // Bottom-left | sliders icon | (plus | library icon | in standalone mode), centered | R O D A |, bottom-right | subs icon |
         DrawBezelIconTab(g, ControlsTabRect, _hover == BezelHit.ControlsTab, _controlOpen, DrawSlidersIcon);
+        if (_standalone)
+            DrawBezelIconTab(g, LibraryTabRect, _hover == BezelHit.LibraryTab, false, DrawLibraryIcon);
         using (var badgeFont = new Font("Segoe UI", 9.0f, FontStyle.Bold))
             LayeredFlyout.DrawBarMenu(g, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, badgeFont);
         DrawBezelIconTab(g, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive, DrawSubsIcon);
@@ -583,9 +620,10 @@ internal sealed class VideoWindow : Form
                 FormatFlags = StringFormatFlags.NoWrap,
             };
             RectangleF pTab = PlayerTabRect;
+            float leftStart = (_standalone ? LibraryTabRect.Right : ControlsTabRect.Right) + 10;
             RectangleF box = _osdRight
                 ? new RectangleF(pTab.Right + 10, SubToggleRect.Top, Math.Max(20, SubToggleRect.Left - pTab.Right - 20), SubToggleRect.Height)
-                : new RectangleF(ControlsTabRect.Right + 10, ControlsTabRect.Top, Math.Max(20, pTab.Left - ControlsTabRect.Right - 20), ControlsTabRect.Height);
+                : new RectangleF(leftStart, ControlsTabRect.Top, Math.Max(20, pTab.Left - leftStart - 10), ControlsTabRect.Height);
             g.DrawString(_osdText, font, fg, box, sf);
         }
     }
@@ -622,6 +660,20 @@ internal sealed class VideoWindow : Form
             g.DrawLine(track, xs[i], cy - 5f, xs[i], cy + 5f);
             g.DrawLine(thumb, xs[i] - 1.8f, ys[i], xs[i] + 1.8f, ys[i]);
         }
+    }
+
+    private static void DrawLibraryIcon(Graphics g, float cx, float cy, Color color)
+    {
+        using var pen = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(pen, [
+            new PointF(cx - 7.5f, cy - 4.5f),
+            new PointF(cx - 2.0f, cy - 4.5f),
+            new PointF(cx - 0.5f, cy - 2.5f),
+            new PointF(cx + 7.5f, cy - 2.5f),
+            new PointF(cx + 7.5f, cy + 4.8f),
+            new PointF(cx - 7.5f, cy + 4.8f),
+            new PointF(cx - 7.5f, cy - 4.5f),
+        ]);
     }
 
     private static void DrawSubsIcon(Graphics g, float cx, float cy, Color color)
