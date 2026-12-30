@@ -41,11 +41,27 @@ internal static partial class MusicMetadata
             }
         }
 
-        // 2. Embedded ID3 / FLAC cover art extracted by libVLC to its cache (file:///...)
-        if (!string.IsNullOrWhiteSpace(vlcArtworkUrl) && Uri.TryCreate(vlcArtworkUrl, UriKind.Absolute, out Uri? uri) && uri.IsFile)
+        // 2. Embedded ID3 / FLAC cover art extracted by libVLC to its cache (file:///...) or HTTP(S) server artwork (Subsonic/Jellyfin/Plex)
+        if (!string.IsNullOrWhiteSpace(vlcArtworkUrl) && Uri.TryCreate(vlcArtworkUrl, UriKind.Absolute, out Uri? uri))
         {
-            string path = uri.LocalPath;
-            if (File.Exists(path) && TryLoadBitmap(path) is { } bmp) return bmp;
+            if (uri.IsFile && File.Exists(uri.LocalPath) && TryLoadBitmap(uri.LocalPath) is { } bmp) return bmp;
+            if (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            {
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+                    req.Headers.TryAddWithoutValidation("User-Agent", FruorStore.DefaultUserAgent);
+                    using HttpResponseMessage resp = FruorStore.Web.SendAsync(req).GetAwaiter().GetResult();
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        byte[] bytes = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                        using var ms = new MemoryStream(bytes);
+                        using var img = Image.FromStream(ms);
+                        return new Bitmap(img);
+                    }
+                }
+                catch { }
+            }
         }
         return null;
     }
@@ -62,8 +78,25 @@ internal static partial class MusicMetadata
         catch { return null; }
     }
 
-    public static async Task<LyricsDocument?> LoadLyricsAsync(string? mediaSource, string? artist, string? title, double durationSeconds, bool allowOnline, CancellationToken cancel)
+    public static async Task<LyricsDocument?> LoadLyricsAsync(string? mediaSource, string? artist, string? title, double durationSeconds, bool allowOnline, CancellationToken cancel, string? serverLyricsUrl = null)
     {
+        // Tier 0: Server-provided synced lyrics (Jellyfin /Audio/{id}/Lyrics or OpenSubsonic getLyricsBySongId)
+        if (!string.IsNullOrWhiteSpace(serverLyricsUrl))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, serverLyricsUrl);
+                req.Headers.TryAddWithoutValidation("User-Agent", FruorStore.DefaultUserAgent);
+                using HttpResponseMessage resp = await FruorStore.Web.SendAsync(req, cancel).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string json = await resp.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+                    if (ParseServerLyricsJson(json) is { } srvDoc) return srvDoc;
+                }
+            }
+            catch { }
+        }
+
         // Tier 1 & 2: Local .lrc / .txt sidecar beside the audio file
         if (!string.IsNullOrWhiteSpace(mediaSource) && !mediaSource.Contains("://") && File.Exists(mediaSource))
         {
@@ -175,6 +208,56 @@ internal static partial class MusicMetadata
             if (t.Length > 0) lines.Add(new LyricLine(-1, t));
         }
         return lines.Count > 0 ? new LyricsDocument(false, lines, label) : null;
+    }
+
+    private static LyricsDocument? ParseServerLyricsJson(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+            // Jellyfin format: { "Lyrics": [ { "Text": "...", "Start": 12340000 } ] }
+            if (root.TryGetProperty("Lyrics", out JsonElement jfLyrics) && jfLyrics.ValueKind == JsonValueKind.Array)
+            {
+                var lines = new List<LyricLine>();
+                bool synced = false;
+                foreach (JsonElement el in jfLyrics.EnumerateArray())
+                {
+                    string t = el.TryGetProperty("Text", out JsonElement tx) ? (tx.GetString() ?? "").Trim() : "";
+                    if (t.Length == 0) continue;
+                    double sec = -1;
+                    if (el.TryGetProperty("Start", out JsonElement st) && st.ValueKind == JsonValueKind.Number)
+                    {
+                        sec = st.GetInt64() / 10_000_000.0;
+                        synced = true;
+                    }
+                    lines.Add(new LyricLine(sec, t));
+                }
+                if (lines.Count > 0) return new LyricsDocument(synced, lines, "Jellyfin");
+            }
+            // OpenSubsonic format: { "subsonic-response": { "lyricsList": { "structuredLyrics": [ { "synced": true, "line": [ { "start": 1234, "value": "..." } ] } ] } } }
+            if (root.TryGetProperty("subsonic-response", out JsonElement sr)
+                && sr.TryGetProperty("lyricsList", out JsonElement ll)
+                && ll.TryGetProperty("structuredLyrics", out JsonElement sl) && sl.ValueKind == JsonValueKind.Array && sl.GetArrayLength() > 0)
+            {
+                JsonElement first = sl[0];
+                bool synced = first.TryGetProperty("synced", out JsonElement sy) && sy.ValueKind == JsonValueKind.True;
+                if (first.TryGetProperty("line", out JsonElement arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    var lines = new List<LyricLine>();
+                    foreach (JsonElement el in arr.EnumerateArray())
+                    {
+                        string v = el.TryGetProperty("value", out JsonElement vx) ? (vx.GetString() ?? "").Trim() : "";
+                        if (v.Length == 0) continue;
+                        double sec = el.TryGetProperty("start", out JsonElement st) && st.ValueKind == JsonValueKind.Number ? st.GetInt64() / 1000.0 : -1;
+                        lines.Add(new LyricLine(sec, v));
+                    }
+                    if (lines.Count > 0) return new LyricsDocument(synced, lines, "OpenSubsonic");
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     private static LyricsDocument? ParseLrcLibJson(string json)

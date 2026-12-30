@@ -13,6 +13,7 @@ internal sealed class Player
     private readonly OpenMptEngine _tracker = new();
     private readonly nint _window;
     private readonly string? _soundFont;
+    private readonly string? _ytDlpPath;
     private readonly Action<bool, bool> _video;
     private readonly Func<string?> _cropRatio;
     private readonly Action<int>? _channelChanged;
@@ -29,6 +30,9 @@ internal sealed class Player
     private readonly Action<string> _write;
     private readonly bool _loudnessNorm;
     private string[] _displayNames = Array.Empty<string>();
+    private string?[] _artUrls = Array.Empty<string?>();
+    private string?[] _lyricsUrls = Array.Empty<string?>();
+    private nint _resolvedMedia;
     private nint _vlc, _player;
     private int _index;
     private bool _wanted;      // playing was asked for, so the end of one item starts the next
@@ -59,10 +63,12 @@ internal sealed class Player
         Action<TrackerSnapshot?>? trackerChanged = null,
         string? soundFontPath = null,
         bool showMusicCrt = false,
-        bool loudnessNorm = true)
+        bool loudnessNorm = true,
+        string? ytDlpPath = null)
     {
         _window = window;
         _soundFont = soundFontPath;
+        _ytDlpPath = ytDlpPath;
         _showMusicCrt = showMusicCrt;
         _loudnessNorm = loudnessNorm;
         _video = video;
@@ -136,6 +142,8 @@ internal sealed class Player
                         ? c.Names[i]
                         : Path.GetFileNameWithoutExtension(c.Items[i]);
                 _displayNames = displayNames;
+                _artUrls = c.ArtUrls ?? Array.Empty<string?>();
+                _lyricsUrls = c.LyricsUrls ?? Array.Empty<string?>();
                 _channelsLoaded?.Invoke(displayNames, c.Index);
                 _pendingStartAt = c.StartAt is > 0 ? c.StartAt : null;
                 Start(c.Index);
@@ -364,7 +372,30 @@ internal sealed class Player
             return;
         }
 
-        LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
+        if (_resolvedMedia != 0) { LibVlc.libvlc_media_release(_resolvedMedia); _resolvedMedia = 0; }
+        nint playMedia = _items[_index];
+        if (src != null && WebChannelClient.IsWebChannelUrl(src))
+        {
+            _osd?.Invoke("TUNING WEB CHANNEL...");
+            var (videoUrl, audioUrl, resolvedTitle) = WebChannelClient.ResolveDirectStream(_ytDlpPath, src);
+            if (!string.IsNullOrEmpty(videoUrl))
+            {
+                _resolvedMedia = LibVlc.libvlc_media_new_location(_vlc, videoUrl);
+                if (!string.IsNullOrEmpty(audioUrl))
+                    LibVlc.libvlc_media_add_option(_resolvedMedia, ":input-slave=" + audioUrl);
+                playMedia = _resolvedMedia;
+                if (!string.IsNullOrWhiteSpace(resolvedTitle) && _index < _displayNames.Length)
+                    _displayNames[_index] = resolvedTitle;
+            }
+            else
+            {
+                _write(Json(new { @event = "error", text = "Could not tune web channel (is yt-dlp installed?)." }));
+                _osd?.Invoke("YT-DLP NEEDED FOR WEB CHANNEL");
+                return;
+            }
+        }
+
+        LibVlc.libvlc_media_player_set_media(_player, playMedia);
         LibVlc.libvlc_media_player_play(_player);
     }
 
@@ -543,7 +574,9 @@ internal sealed class Player
         if (activeAudio && media != 0)
         {
             string src = _index < _sources.Count ? _sources[_index] : "";
-            _musicChanged?.Invoke(new MusicStageState(src, title ?? displayTitle ?? "Audio", artist, album, artUrl, position, length, playing, _onlineLyrics));
+            string? explicitArt = _index < _artUrls.Length ? _artUrls[_index] : null;
+            string? explicitLyrics = _index < _lyricsUrls.Length ? _lyricsUrls[_index] : null;
+            _musicChanged?.Invoke(new MusicStageState(src, title ?? displayTitle ?? "Audio", artist, album, explicitArt ?? artUrl, position, length, playing, _onlineLyrics, explicitLyrics));
         }
         else
         {
@@ -616,10 +649,13 @@ internal sealed class Player
         _trackerChanged?.Invoke(null);
         _musicChanged?.Invoke(null);
         LibVlc.libvlc_media_player_stop(_player);
+        if (_resolvedMedia != 0) { LibVlc.libvlc_media_release(_resolvedMedia); _resolvedMedia = 0; }
         foreach (nint item in _items) LibVlc.libvlc_media_release(item);
         _items.Clear();
         _sources.Clear();
         _displayNames = Array.Empty<string>();
+        _artUrls = Array.Empty<string?>();
+        _lyricsUrls = Array.Empty<string?>();
         _index = 0;
     }
 

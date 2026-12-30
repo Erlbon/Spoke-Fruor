@@ -16,7 +16,9 @@ internal sealed record MediaEntry(
     string Source,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Options = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StreamId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StreamId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ArtUrl = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LyricsUrl = null);
 
 internal sealed record XtreamCategory(string Id, string Name);
 
@@ -171,6 +173,7 @@ internal sealed class FruorMemory
     public List<MediaEntry> FavouriteChannels { get; set; } = new();
     public List<SavedSource> SavedChannelLists { get; set; } = new();
     public XtreamAccount? Xtream { get; set; }
+    public List<MediaServerAccount> MediaServers { get; set; } = new();
     public Dictionary<string, CategoryFilter> CategoryFilters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ResumeEntry> ResumePositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int Channel { get; set; }
@@ -404,6 +407,7 @@ internal static class FruorStore
                 var mem = JsonSerializer.Deserialize<FruorMemory>(File.ReadAllText(path)) ?? new FruorMemory();
                 mem.FavouriteChannels ??= new();
                 mem.SavedChannelLists ??= new();
+                mem.MediaServers ??= new();
                 mem.CategoryFilters = new Dictionary<string, CategoryFilter>(mem.CategoryFilters ?? new(), StringComparer.OrdinalIgnoreCase);
                 mem.ResumePositions = new Dictionary<string, ResumeEntry>(mem.ResumePositions ?? new(), StringComparer.OrdinalIgnoreCase);
                 return mem;

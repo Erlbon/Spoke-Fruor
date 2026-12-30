@@ -16,7 +16,8 @@ internal sealed record MusicStageState(
     double Position,
     double Length,
     bool Playing,
-    bool OnlineLyrics);
+    bool OnlineLyrics,
+    string? LyricsUrl = null);
 
 internal sealed class CrtStagePanel : Control
 {
@@ -89,10 +90,30 @@ internal sealed class CrtStagePanel : Control
         {
             _artKey = artKey;
             _art?.Dispose();
-            _art = MusicMetadata.LoadAlbumArt(state.Source, state.ArtworkUrl);
+            _art = null;
+            string src = state.Source;
+            string? artUrl = state.ArtworkUrl;
+            _ = Task.Run(() =>
+            {
+                Bitmap? loaded = MusicMetadata.LoadAlbumArt(src, artUrl);
+                if (IsDisposed || !IsHandleCreated) { loaded?.Dispose(); return; }
+                BeginInvoke(() =>
+                {
+                    if (string.Equals(_artKey, artKey, StringComparison.Ordinal))
+                    {
+                        _art?.Dispose();
+                        _art = loaded;
+                        Invalidate();
+                    }
+                    else
+                    {
+                        loaded?.Dispose();
+                    }
+                });
+            });
         }
 
-        string lyrKey = $"{state.Source}|{state.Artist}|{state.Title}|{state.OnlineLyrics}";
+        string lyrKey = $"{state.Source}|{state.Artist}|{state.Title}|{state.OnlineLyrics}|{state.LyricsUrl}";
         if (!string.Equals(lyrKey, _lyricsKey, StringComparison.Ordinal))
         {
             _lyricsKey = lyrKey;
@@ -104,7 +125,7 @@ internal sealed class CrtStagePanel : Control
             _ = Task.Run(async () =>
             {
                 LyricsDocument? doc = await MusicMetadata.LoadLyricsAsync(
-                    state.Source, state.Artist, state.Title, state.Length, state.OnlineLyrics, token).ConfigureAwait(false);
+                    state.Source, state.Artist, state.Title, state.Length, state.OnlineLyrics, token, state.LyricsUrl).ConfigureAwait(false);
                 if (token.IsCancellationRequested || IsDisposed || !IsHandleCreated) return;
                 BeginInvoke(() =>
                 {

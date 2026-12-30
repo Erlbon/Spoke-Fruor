@@ -17,6 +17,8 @@ internal sealed class StandaloneSession
     private bool _catsLoaded;
     private int _currentIndex;
     private string? _playingSource;
+    private MediaServerAccount? _activeMediaServer;
+    private string? _activeServerItemId;
     private double _lastPos;
     private double _lastLen;
     private bool _lastSeekable;
@@ -102,6 +104,11 @@ internal sealed class StandaloneSession
         if (!string.IsNullOrEmpty(_playingSource) && _lastSeekable && _lastLen >= 90)
         {
             if (FruorStore.RecordResume(Memory, _playingSource, _lastPos, _lastLen, _lastSeekable)) Save();
+        }
+        if (_activeMediaServer != null && !string.IsNullOrEmpty(_activeServerItemId) && _lastPos >= 15)
+        {
+            bool finished = _lastLen > 0 && (_lastPos >= _lastLen - 20 || _lastPos / _lastLen >= 0.92);
+            _ = MediaServerClient.ReportProgressAsync(_activeMediaServer, _activeServerItemId, _lastPos, _lastLen, finished);
         }
     }
 
@@ -404,21 +411,25 @@ internal sealed class StandaloneSession
         PlayCustomItems(files.Select(f => new MediaEntry(Path.GetFileNameWithoutExtension(f), f)).ToList());
     }
 
-    public void PlayCustomItems(List<MediaEntry> items)
+    public void PlayCustomItems(List<MediaEntry> items, int startIndex = 0, double? overrideStartAt = null, MediaServerAccount? server = null, string? serverItemId = null)
     {
         if (items.Count == 0) return;
         FlushResume();
         _rawList = new List<MediaEntry>(items);
         _currentList = new List<MediaEntry>(_rawList);
-        _currentIndex = 0;
-        _playingSource = _currentList[0].Source;
-        _window.SetChannels(_currentList.Select(c => c.Name).ToList(), 0);
-        double? startAt = FruorStore.GetResumeSeconds(Memory, _currentList[0].Source);
+        _currentIndex = Math.Clamp(startIndex, 0, _currentList.Count - 1);
+        _playingSource = _currentList[_currentIndex].Source;
+        _activeMediaServer = server;
+        _activeServerItemId = serverItemId;
+        _window.SetChannels(_currentList.Select(c => c.Name).ToList(), _currentIndex);
+        double? startAt = overrideStartAt ?? FruorStore.GetResumeSeconds(Memory, _currentList[_currentIndex].Source);
         _player.Send(new Command(
             "open",
             Items: _currentList.Select(c => c.Source).ToArray(),
             Names: _currentList.Select(c => c.Name).ToArray(),
-            Index: 0,
+            ArtUrls: _currentList.Select(c => c.ArtUrl).ToArray(),
+            LyricsUrls: _currentList.Select(c => c.LyricsUrl).ToArray(),
+            Index: _currentIndex,
             StartAt: startAt));
         SyncFavState();
     }
@@ -565,13 +576,33 @@ internal sealed class LibraryDialog : Form
         itemBar.Controls.AddRange([_btnPlay, _btnStar, _btnUp, _btnDown, _status]);
         root.Controls.Add(itemBar, 0, 4);
 
-        // Row 5: Slim setup footer (Xtream | M3U URL | M3U File | Local File | Modland)
+        // Row 5: Slim setup footer (Xtream | Servers | Web Channel | M3U URL | M3U File | Open File | Modland)
         var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
         var btnXtream = new Button(); StyleBtn(btnXtream, "Xtream...");
+        var btnServers = new Button(); StyleBtn(btnServers, "Servers...");
+        var btnWebCh = new Button(); StyleBtn(btnWebCh, "Web Channel...");
         var btnM3uUrl = new Button(); StyleBtn(btnM3uUrl, "M3U URL...");
         var btnM3uFile = new Button(); StyleBtn(btnM3uFile, "M3U File...");
         var btnLocal = new Button(); StyleBtn(btnLocal, "Open File...");
         var btnModland = new Button(); StyleBtn(btnModland, "Modland...");
+        btnServers.Click += (_, _) =>
+        {
+            using var dlg = new ServerBrowserDialog(_session);
+            dlg.ShowDialog(this);
+        };
+        btnWebCh.Click += async (_, _) =>
+        {
+            string? url = PromptUrl(this, "Web Channel (YouTube, NRK TV, SVT Play, Twitch...)", "Paste a live stream, channel, or playlist URL:");
+            if (string.IsNullOrWhiteSpace(url)) return;
+            _status.Text = "Loading web channel via yt-dlp...";
+            List<MediaEntry> items = await WebChannelClient.ExpandWebChannelAsync(null, url);
+            if (items.Count == 0)
+            {
+                items.Add(new MediaEntry(url, WebChannelClient.Prefix + WebChannelClient.StripPrefix(url)));
+            }
+            _session.PlayCustomItems(items);
+            Close();
+        };
         btnXtream.Click += async (_, _) =>
         {
             using var dlg = new XtreamSignInDialog(_session);
@@ -620,7 +651,7 @@ internal sealed class LibraryDialog : Form
                 Close();
             }
         };
-        footer.Controls.AddRange([btnXtream, btnM3uUrl, btnM3uFile, btnLocal, btnModland]);
+        footer.Controls.AddRange([btnXtream, btnServers, btnWebCh, btnM3uUrl, btnM3uFile, btnLocal, btnModland]);
         root.Controls.Add(footer, 0, 5);
 
         Controls.Add(root);

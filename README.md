@@ -14,14 +14,14 @@ with Roda's Media deck, and provides a built-in Library window (`O` key or the b
 
 ## For Roda (pipe mode)
 
-    fruor.exe --vlc <folder holding libvlc.dll>
+    fruor.exe --vlc <folder holding libvlc.dll> [--soundfont <file.sf2>] [--ytdlp <yt-dlp.exe>] [--no-loudness]
 
 Commands are JSON lines on standard input; events are JSON lines on standard output, both UTF-8. It quits when its
 input closes. Fields are only added.
 
 | Command | Fields | What |
 |---|---|---|
-| `open` | `items` (paths or URLs), `names` (optional), `options` (optional per-item VLC options), `index`, `startAt` (optional resume seconds) | Plays the list from `index` |
+| `open` | `items` (paths or URLs), `names` (optional), `options` (optional per-item VLC options), `artUrls` (optional), `lyricsUrls` (optional), `index`, `startAt` (optional resume seconds) | Plays the list from `index` |
 | `epg` | `epg` (array of `{ start, end, pct, title, desc }`) | Updates Now/Next & Full TV Guide (`E` key) on the channel flyout |
 | `jump` | `index` | Tunes directly to an item in the loaded list |
 | `disc` | `drive` (`D:`), `index` | Plays an audio CD |

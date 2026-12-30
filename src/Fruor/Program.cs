@@ -6,7 +6,8 @@ using System.Text.Json;
 
 namespace Fruor;
 
-internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, string[]?[]? Options = null, int Index = 0, string? Drive = null,
+internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, string[]?[]? Options = null,
+    string?[]? ArtUrls = null, string?[]? LyricsUrls = null, int Index = 0, string? Drive = null,
     double Seconds = 0, double? StartAt = null, float Bass = 0, float Treble = 0, string? Preset = null,
     float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null,
     bool? FavMode = null, bool? Starred = null, int? Glass = null, bool? Fill = null, bool? Glow = null,
@@ -24,20 +25,23 @@ internal static class Program
         {
             if (args.Length < 2) return 2;
             string? sf2 = null;
+            string? ytdlp = null;
             bool loudnessNorm = true;
             for (int i = 2; i < args.Length; i++)
             {
                 if (string.Equals(args[i], "--soundfont", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     sf2 = args[++i];
+                else if (string.Equals(args[i], "--ytdlp", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    ytdlp = args[++i];
                 else if (string.Equals(args[i], "--no-loudness", StringComparison.OrdinalIgnoreCase))
                     loudnessNorm = false;
             }
-            return RunPipe(args[1], sf2 ?? FruorStore.FindSoundFont(), loudnessNorm);
+            return RunPipe(args[1], sf2 ?? FruorStore.FindSoundFont(), loudnessNorm, ytdlp ?? WebChannelClient.FindYtDlp());
         }
         return RunStandalone(args);
     }
 
-    private static int RunPipe(string vlcFolder, string? soundFont, bool loudnessNorm)
+    private static int RunPipe(string vlcFolder, string? soundFont, bool loudnessNorm, string? ytDlpPath)
     {
         var utf8 = new UTF8Encoding(false);
         var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
@@ -62,7 +66,7 @@ internal static class Program
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
             window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs, window.SetEpg,
-            window.SetMusicStage, window.SetTrackerStage, soundFontPath: soundFont, showMusicCrt: false, loudnessNorm: loudnessNorm);
+            window.SetMusicStage, window.SetTrackerStage, soundFontPath: soundFont, showMusicCrt: false, loudnessNorm: loudnessNorm, ytDlpPath: ytDlpPath);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
         window.StopRequested += () => player.Send(new Command("stop"));
@@ -168,7 +172,8 @@ internal static class Program
             window.SetMusicStage,
             window.SetTrackerStage,
             soundFontPath: FruorStore.FindSoundFont(),
-            showMusicCrt: true);
+            showMusicCrt: true,
+            ytDlpPath: WebChannelClient.FindYtDlp());
 
         session = new StandaloneSession(player, window);
 
