@@ -31,7 +31,8 @@ input closes. Fields are only added.
 | `picture` | `brightness`, `contrast`, `saturation` | Live video colour adjustments |
 | `volume`, `mute`, `subtitles` | `volume` (0–100) | Audio & subtitle track cycling |
 | `favstate` | `favMode`, `starred` | Syncs channel flyout Favourites state |
-| `tvprefs` | `glass` (0–100), `fill`, `glow` | Restores TV flyout glass opacity, fill mode, and raster style |
+| `tvprefs` | `glass` (0–100), `fill`, `glow`, `showMusic` (optional), `onlineLyrics` (optional) | Restores TV flyout & CRT music/lyrics preferences |
+| `tracker` | `drive` (`amiga`, `mute`, `solo`), `index` (channel) | Controls `libopenmpt` Amiga 500 filter & per-channel mute/solo |
 | `quit` | | Exits cleanly |
 
 | Event | Fields |

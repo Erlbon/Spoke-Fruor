@@ -394,8 +394,14 @@ internal sealed class StandaloneSession
     public void PlayLocalFiles(string[] files)
     {
         if (files.Length == 0) return;
+        PlayCustomItems(files.Select(f => new MediaEntry(Path.GetFileNameWithoutExtension(f), f)).ToList());
+    }
+
+    public void PlayCustomItems(List<MediaEntry> items)
+    {
+        if (items.Count == 0) return;
         FlushResume();
-        _rawList = files.Select(f => new MediaEntry(Path.GetFileNameWithoutExtension(f), f)).ToList();
+        _rawList = new List<MediaEntry>(items);
         _currentList = new List<MediaEntry>(_rawList);
         _currentIndex = 0;
         _playingSource = _currentList[0].Source;
@@ -552,12 +558,13 @@ internal sealed class LibraryDialog : Form
         itemBar.Controls.AddRange([_btnPlay, _btnStar, _btnUp, _btnDown, _status]);
         root.Controls.Add(itemBar, 0, 4);
 
-        // Row 5: Slim setup footer (Xtream | M3U URL | M3U File | Local File)
+        // Row 5: Slim setup footer (Xtream | M3U URL | M3U File | Local File | Modland)
         var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 4, 0, 0) };
         var btnXtream = new Button(); StyleBtn(btnXtream, "Xtream...");
         var btnM3uUrl = new Button(); StyleBtn(btnM3uUrl, "M3U URL...");
         var btnM3uFile = new Button(); StyleBtn(btnM3uFile, "M3U File...");
         var btnLocal = new Button(); StyleBtn(btnLocal, "Open File...");
+        var btnModland = new Button(); StyleBtn(btnModland, "Modland...");
         btnXtream.Click += async (_, _) =>
         {
             using var dlg = new XtreamSignInDialog(_session);
@@ -587,9 +594,9 @@ internal sealed class LibraryDialog : Form
         {
             using var ofd = new OpenFileDialog
             {
-                Title = "Open video or audio file",
+                Title = "Open video, audio, tracker or MIDI file",
                 Multiselect = true,
-                Filter = "Media files (*.mp4;*.mkv;*.avi;*.mov;*.webm;*.ts;*.mp3;*.flac;*.ogg;*.wav;*.m4a)|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.ts;*.mp3;*.flac;*.ogg;*.wav;*.m4a|All files (*.*)|*.*",
+                Filter = "Media & Trackers (*.mp4;*.mkv;*.avi;*.mov;*.webm;*.ts;*.mp3;*.flac;*.ogg;*.wav;*.m4a;*.mod;*.s3m;*.xm;*.it;*.mptm;*.mo3;*.med;*.mtm;*.669;*.okt;*.stm;*.sid;*.spc;*.nsf;*.gbs;*.vgm;*.vgz;*.mid;*.midi;*.kar)|*.mp4;*.mkv;*.avi;*.mov;*.webm;*.ts;*.mp3;*.flac;*.ogg;*.wav;*.m4a;*.mod;*.s3m;*.xm;*.it;*.mptm;*.mo3;*.med;*.mtm;*.669;*.okt;*.stm;*.sid;*.spc;*.nsf;*.gbs;*.vgm;*.vgz;*.mid;*.midi;*.kar|All files (*.*)|*.*",
             };
             if (ofd.ShowDialog(this) == DialogResult.OK)
             {
@@ -597,7 +604,16 @@ internal sealed class LibraryDialog : Form
                 Close();
             }
         };
-        footer.Controls.AddRange([btnXtream, btnM3uUrl, btnM3uFile, btnLocal]);
+        btnModland.Click += (_, _) =>
+        {
+            using var dlg = new ModlandSearchDialog();
+            if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedHit is { } hit)
+            {
+                _session.PlayCustomItems([new MediaEntry(hit.DisplayName, hit.Url)]);
+                Close();
+            }
+        };
+        footer.Controls.AddRange([btnXtream, btnM3uUrl, btnM3uFile, btnLocal, btnModland]);
         root.Controls.Add(footer, 0, 5);
 
         Controls.Add(root);
@@ -862,5 +878,115 @@ internal sealed class XtreamSignInDialog : Form
         _ = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
         _ = DwmSetWindowAttribute(Handle, 35, ref cap, sizeof(int));
         _ = DwmSetWindowAttribute(Handle, 36, ref txt, sizeof(int));
+    }
+}
+
+internal sealed class ModlandSearchDialog : Form
+{
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int value, int size);
+
+    private readonly TextBox _query = new() { PlaceholderText = "Search 400,000+ modules (e.g. lizardking, skaven, spaceballs, stardust)..." };
+    private readonly ListBox _results = new() { IntegralHeight = false };
+    private readonly Label _status = new() { AutoSize = true };
+    private List<ModlandHit> _hits = new();
+    private CancellationTokenSource? _cts;
+
+    public ModlandHit? SelectedHit { get; private set; }
+
+    public ModlandSearchDialog()
+    {
+        Text = "Modland Demoscene Archive";
+        ClientSize = new Size(540, 440);
+        MinimumSize = new Size(440, 340);
+        StartPosition = FormStartPosition.CenterParent;
+        ShowIcon = false;
+        BackColor = Color.FromArgb(20, 24, 29);
+        ForeColor = Color.FromArgb(236, 232, 224);
+        Font = new Font("Segoe UI", 9.5f);
+
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 3 };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var searchRow = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 8) };
+        searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _query.Dock = DockStyle.Fill;
+        _query.BackColor = Color.FromArgb(14, 17, 21);
+        _query.ForeColor = Color.White;
+        var btnSearch = new Button { Text = "Search", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(26, 92, 118), ForeColor = Color.White, Margin = new Padding(6, 0, 0, 0) };
+        btnSearch.Click += async (_, _) => await RunSearchAsync();
+        searchRow.Controls.Add(_query, 0, 0);
+        searchRow.Controls.Add(btnSearch, 1, 0);
+        root.Controls.Add(searchRow, 0, 0);
+
+        _results.Dock = DockStyle.Fill;
+        _results.BackColor = Color.FromArgb(12, 15, 19);
+        _results.ForeColor = Color.FromArgb(232, 238, 244);
+        _results.DoubleClick += (_, _) => PickSelected();
+        root.Controls.Add(_results, 0, 1);
+
+        var foot = new Panel { Dock = DockStyle.Bottom, Height = 34, Margin = new Padding(0, 8, 0, 0) };
+        _status.Location = new Point(0, 8);
+        _status.ForeColor = Color.FromArgb(136, 214, 236);
+        _status.Text = "First search caches Modland's 5.7 MB index locally";
+        var btnPlay = new Button { Text = "Play", Width = 76, Height = 27, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(26, 92, 118), ForeColor = Color.White, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        var btnCancel = new Button { Text = "Close", Width = 76, Height = 27, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(30, 36, 44), ForeColor = Color.White, DialogResult = DialogResult.Cancel, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+        btnCancel.Location = new Point(foot.Width - btnCancel.Width, 3);
+        btnPlay.Location = new Point(btnCancel.Left - btnPlay.Width - 6, 3);
+        btnPlay.Click += (_, _) => PickSelected();
+        foot.Controls.AddRange([_status, btnPlay, btnCancel]);
+        root.Controls.Add(foot, 0, 2);
+
+        Controls.Add(root);
+        AcceptButton = btnSearch;
+        CancelButton = btnCancel;
+    }
+
+    private async Task RunSearchAsync()
+    {
+        string q = _query.Text.Trim();
+        if (q.Length < 2) return;
+        _cts?.Cancel();
+        _cts = new CancellationTokenSource();
+        _status.Text = "Searching Modland...";
+        try
+        {
+            _hits = await ModlandClient.SearchAsync(q, 100, _cts.Token);
+            _results.BeginUpdate();
+            _results.Items.Clear();
+            foreach (ModlandHit h in _hits) _results.Items.Add($"[{h.Format}]  {h.DisplayName}");
+            _results.EndUpdate();
+            _status.Text = _hits.Count == 0 ? "No matching modules found." : $"{_hits.Count} modules (double-click to stream)";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _status.Text = "Search failed: " + ex.Message;
+        }
+    }
+
+    private void PickSelected()
+    {
+        if (_results.SelectedIndex < 0 || _results.SelectedIndex >= _hits.Count) return;
+        SelectedHit = _hits[_results.SelectedIndex];
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int dark = 1, cap = 0x001B293C, txt = 0x00D4DCE6;
+        _ = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, 35, ref cap, sizeof(int));
+        _ = DwmSetWindowAttribute(Handle, 36, ref txt, sizeof(int));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _cts?.Cancel(); _cts?.Dispose(); }
+        base.Dispose(disposing);
     }
 }

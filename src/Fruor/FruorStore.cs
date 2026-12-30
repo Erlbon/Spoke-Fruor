@@ -177,6 +177,8 @@ internal sealed class FruorMemory
     public int TvGlassPercent { get; set; } = 70;
     public bool TvFillScreen { get; set; } = true;
     public bool TvGlowRaster { get; set; } = true;
+    public bool ShowTvForMusic { get; set; }
+    public bool OnlineLyrics { get; set; } = true;
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -342,6 +344,28 @@ internal static class FruorStore
         ];
         foreach (string? c in candidates)
             if (CheckDir(c) is { } found) return found;
+        return null;
+    }
+
+    /// <summary>Finds GeneralUser-GS.sf2 installed by Roda (for MIDI playback via libVLC FluidSynth).</summary>
+    public static string? FindSoundFont()
+    {
+        string appDir = AppContext.BaseDirectory.TrimEnd('\\', '/');
+        string? parent = Directory.GetParent(appDir)?.FullName;
+        string? grandParent = parent != null ? Directory.GetParent(parent)?.FullName : null;
+        string localRoda = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Roda");
+        string sysDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? "";
+
+        string?[] candidates =
+        [
+            Path.Combine(appDir, "GeneralUser-GS.sf2"),
+            parent != null ? Path.Combine(parent, "GeneralUser GS", "GeneralUser-GS.sf2") : null,
+            grandParent != null ? Path.Combine(grandParent, "GeneralUser GS", "GeneralUser-GS.sf2") : null,
+            Path.Combine(localRoda, "GeneralUser GS", "GeneralUser-GS.sf2"),
+            string.IsNullOrEmpty(sysDrive) ? null : Path.Combine(sysDrive, "Roda", "GeneralUser GS", "GeneralUser-GS.sf2"),
+        ];
+        foreach (string? c in candidates)
+            if (!string.IsNullOrWhiteSpace(c) && File.Exists(c)) return c;
         return null;
     }
 

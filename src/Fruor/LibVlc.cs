@@ -12,7 +12,7 @@ internal static class LibVlc
     public const int NothingSpecial = 0, Opening = 1, Buffering = 2, Playing = 3, Paused = 4, Stopped = 5, Ended = 6, Error = 7;
 
     // libvlc_meta_t
-    public const int MetaTitle = 0, MetaArtist = 1, MetaNowPlaying = 12;
+    public const int MetaTitle = 0, MetaArtist = 1, MetaAlbum = 4, MetaNowPlaying = 12, MetaArtworkUrl = 15;
 
     public const int ParseNetwork = 0x01;
 
@@ -33,7 +33,16 @@ internal static class LibVlc
         finally { libvlc_free(text); }
     }
 
+    public static nint CreateInstance(string? soundFontPath)
+    {
+        if (string.IsNullOrWhiteSpace(soundFontPath) || !File.Exists(soundFontPath))
+            return libvlc_new(0, 0);
+        string[] args = ["--soundfont=" + soundFontPath];
+        return libvlc_new(args.Length, args);
+    }
+
     [DllImport(Lib)] public static extern nint libvlc_new(int argc, nint argv);
+    [DllImport(Lib)] private static extern nint libvlc_new(int argc, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPUTF8Str)] string[] argv);
     [DllImport(Lib)] public static extern void libvlc_release(nint instance);
     [DllImport(Lib)] public static extern void libvlc_free(nint pointer);
     [DllImport(Lib)] public static extern nint libvlc_media_new_location(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string mrl);

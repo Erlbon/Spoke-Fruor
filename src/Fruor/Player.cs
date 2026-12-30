@@ -9,7 +9,10 @@ internal sealed class Player
 {
     private readonly BlockingCollection<Command> _commands = new();
     private readonly List<nint> _items = new();
+    private readonly List<string> _sources = new();
+    private readonly OpenMptEngine _tracker = new();
     private readonly nint _window;
+    private readonly string? _soundFont;
     private readonly Action<bool, bool> _video;
     private readonly Func<string?> _cropRatio;
     private readonly Action<int>? _channelChanged;
@@ -20,6 +23,8 @@ internal sealed class Player
     private readonly Action<bool, bool>? _favStateChanged;
     private readonly Action<int, bool, bool>? _tvPrefsLoaded;
     private readonly Action<IReadOnlyList<EpgItem>>? _epgLoaded;
+    private readonly Action<MusicStageState?>? _musicChanged;
+    private readonly Action<TrackerSnapshot?>? _trackerChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private string[] _displayNames = Array.Empty<string>();
@@ -28,6 +33,9 @@ internal sealed class Player
     private bool _wanted;      // playing was asked for, so the end of one item starts the next
     private bool _raisePending;
     private bool _videoVisible;
+    private bool _usingTracker;
+    private bool _showMusicCrt;
+    private bool _onlineLyrics = true;
     private long _startedAtMs;
     private double? _pendingStartAt;
     private bool _cropInitialized;
@@ -42,9 +50,15 @@ internal sealed class Player
         Action<bool, bool, string?, double, double, bool>? playbackChanged = null,
         Action<bool, bool>? favStateChanged = null,
         Action<int, bool, bool>? tvPrefsLoaded = null,
-        Action<IReadOnlyList<EpgItem>>? epgLoaded = null)
+        Action<IReadOnlyList<EpgItem>>? epgLoaded = null,
+        Action<MusicStageState?>? musicChanged = null,
+        Action<TrackerSnapshot?>? trackerChanged = null,
+        string? soundFontPath = null,
+        bool showMusicCrt = false)
     {
         _window = window;
+        _soundFont = soundFontPath;
+        _showMusicCrt = showMusicCrt;
         _video = video;
         _cropRatio = cropRatio;
         _write = write;
@@ -57,13 +71,15 @@ internal sealed class Player
         _favStateChanged = favStateChanged;
         _tvPrefsLoaded = tvPrefsLoaded;
         _epgLoaded = epgLoaded;
+        _musicChanged = musicChanged;
+        _trackerChanged = trackerChanged;
     }
 
     public void Send(Command command) => _commands.Add(command);
 
     public void Run()
     {
-        _vlc = LibVlc.libvlc_new(0, 0);
+        _vlc = LibVlc.CreateInstance(_soundFont);
         if (_vlc == 0) throw new InvalidOperationException("VLC's engine did not start.");
         _player = LibVlc.libvlc_media_player_new(_vlc);
         LibVlc.libvlc_media_player_set_hwnd(_player, _window);
@@ -73,7 +89,8 @@ internal sealed class Player
 
         while (true)
         {
-            if (_commands.TryTake(out Command? command, 250))
+            int waitMs = _usingTracker ? 32 : 250;
+            if (_commands.TryTake(out Command? command, waitMs))
             {
                 if (command.Cmd == "quit") break;
                 Do(command);
@@ -81,6 +98,7 @@ internal sealed class Player
             Tick();
         }
 
+        _tracker.Dispose();
         LibVlc.libvlc_media_player_stop(_player);
         Clear();
         LibVlc.libvlc_media_player_release(_player);
@@ -96,6 +114,7 @@ internal sealed class Player
                 for (int i = 0; i < c.Items.Length; i++)
                 {
                     string item = c.Items[i];
+                    _sources.Add(item);
                     nint media = item.Contains("://") ? LibVlc.libvlc_media_new_location(_vlc, item) : LibVlc.libvlc_media_new_path(_vlc, item);
                     if (c.Options != null && i < c.Options.Length && c.Options[i] is { Length: > 0 } opts)
                     {
@@ -122,37 +141,56 @@ internal sealed class Player
                 OpenDisc(c.Drive, c.Index);
                 break;
             case "play":
+                if (_usingTracker) { _tracker.SetPause(false); _wanted = true; _raisePending = true; break; }
                 if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Paused) LibVlc.libvlc_media_player_set_pause(_player, 0);
                 else Start(_index);
                 _wanted = true;
                 _raisePending = true;
                 break;
             case "playpause":
+                if (_usingTracker)
+                {
+                    if (_tracker.Playing) _tracker.SetPause(true);
+                    else if (_tracker.Paused) _tracker.SetPause(false);
+                    else Start(_index);
+                    break;
+                }
                 if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Playing) LibVlc.libvlc_media_player_set_pause(_player, 1);
                 else if (LibVlc.libvlc_media_player_get_state(_player) == LibVlc.Paused) LibVlc.libvlc_media_player_set_pause(_player, 0);
                 else Start(_index);
                 break;
             case "pause":
-                LibVlc.libvlc_media_player_set_pause(_player, 1);
+                if (_usingTracker) _tracker.SetPause(true);
+                else LibVlc.libvlc_media_player_set_pause(_player, 1);
                 break;
             case "stop":
                 _wanted = false;
+                if (_usingTracker) { _tracker.Stop(); _usingTracker = false; _trackerChanged?.Invoke(null); }
+                _musicChanged?.Invoke(null);
                 LibVlc.libvlc_media_player_stop(_player);
                 break;
             case "next":
                 Start(_index + 1);
                 break;
             case "previous":
+                if (_usingTracker)
+                {
+                    if (_tracker.Position > 3.0) _tracker.Seek(0);
+                    else Start(_index - 1);
+                    break;
+                }
                 // as a CD player: back to the start of this one first, to the one before only in its first 3 seconds
                 if (LibVlc.libvlc_media_player_get_time(_player) > 3000 && LibVlc.libvlc_media_player_is_seekable(_player) != 0)
                     LibVlc.libvlc_media_player_set_time(_player, 0);
                 else Start(_index - 1);
                 break;
             case "seek":
+                if (_usingTracker) { _tracker.Seek(c.Seconds); break; }
                 if (LibVlc.libvlc_media_player_is_seekable(_player) != 0)
                     LibVlc.libvlc_media_player_set_time(_player, (long)(Math.Max(0, c.Seconds) * 1000));
                 break;
             case "seekdelta":
+                if (_usingTracker) { _tracker.Seek(_tracker.Position + c.Seconds); break; }
                 if (LibVlc.libvlc_media_player_is_seekable(_player) != 0)
                 {
                     long cur = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player));
@@ -173,6 +211,7 @@ internal sealed class Player
                 break;
             case "volume" when c.Volume is int vol:
                 vol = Math.Clamp(vol, 0, 100);
+                _tracker.SetVolume(vol);
                 LibVlc.libvlc_audio_set_mute(_player, vol == 0 ? 1 : 0);
                 if (vol > 0) LibVlc.libvlc_audio_set_volume(_player, vol);
                 _muteChanged?.Invoke(vol == 0);
@@ -180,6 +219,7 @@ internal sealed class Player
                 break;
             case "mute":
                 int nextMute = LibVlc.libvlc_audio_get_mute(_player) == 0 ? 1 : 0;
+                _tracker.SetMuted(nextMute != 0);
                 LibVlc.libvlc_audio_set_mute(_player, nextMute);
                 _muteChanged?.Invoke(nextMute != 0);
                 _osd?.Invoke(nextMute != 0 ? "MUTED" : "SOUND ON");
@@ -191,7 +231,21 @@ internal sealed class Player
                 _favStateChanged?.Invoke(c.FavMode == true, c.Starred == true);
                 break;
             case "tvprefs":
+                if (c.ShowMusic.HasValue) _showMusicCrt = c.ShowMusic.Value;
+                if (c.OnlineLyrics.HasValue) _onlineLyrics = c.OnlineLyrics.Value;
                 _tvPrefsLoaded?.Invoke(c.Glass ?? 70, c.Fill ?? true, c.Glow ?? true);
+                break;
+            case "tracker":
+                if (_usingTracker)
+                {
+                    if (c.Drive == "amiga")
+                    {
+                        bool on = _tracker.ToggleAmigaFilter();
+                        _osd?.Invoke(on ? "AMIGA 500 LPF: ON" : "AMIGA 500 LPF: OFF");
+                    }
+                    else if (c.Drive == "mute") _tracker.ToggleChannelMute(c.Index);
+                    else if (c.Drive == "solo") _tracker.SoloChannel(c.Index);
+                }
                 break;
             case "epg":
                 EpgItem[] epgList = c.Epg ?? Array.Empty<EpgItem>();
@@ -268,7 +322,22 @@ internal sealed class Player
         _startedAtMs = Environment.TickCount64;
         _epgLoaded?.Invoke(Array.Empty<EpgItem>());
         _channelChanged?.Invoke(_index);
+        _tracker.Stop();
+        _usingTracker = false;
+        _trackerChanged?.Invoke(null);
+        _musicChanged?.Invoke(null);
         LibVlc.libvlc_media_player_stop(_player);
+
+        string? src = _index < _sources.Count ? _sources[_index] : null;
+        string? name = _index < _displayNames.Length ? _displayNames[_index] : null;
+        if (OpenMptEngine.IsAvailable && OpenMptEngine.IsTrackerSource(src) && src != null && _tracker.Load(src, name))
+        {
+            _usingTracker = true;
+            if (_pendingStartAt is double startSec && startSec > 0) { _tracker.Seek(startSec); _pendingStartAt = null; }
+            _trackerChanged?.Invoke(_tracker.LatestSnapshot);
+            return;
+        }
+
         LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
         LibVlc.libvlc_media_player_play(_player);
     }
@@ -289,6 +358,61 @@ internal sealed class Player
 
     private void Tick()
     {
+        if (_usingTracker)
+        {
+            if (_wanted && _tracker.Ended)
+            {
+                if (_index + 1 < _items.Count) { Start(_index + 1); return; }
+                _wanted = false;
+                _tracker.Stop();
+                _usingTracker = false;
+                _trackerChanged?.Invoke(null);
+            }
+            else
+            {
+                TrackerSnapshot? snap = _tracker.LatestSnapshot;
+                _trackerChanged?.Invoke(snap);
+                bool show = _showMusicCrt && _tracker.Active;
+                if (show)
+                {
+                    _videoVisible = true;
+                    bool raise = _raisePending;
+                    if (raise) _raisePending = false;
+                    _video(true, raise);
+                }
+                else if (_videoVisible)
+                {
+                    _videoVisible = false;
+                    _video(false, false);
+                }
+                double tPos = _tracker.Position;
+                double tLen = _tracker.Length;
+                string tTitle = !string.IsNullOrWhiteSpace(_tracker.Title) ? _tracker.Title
+                    : (_index < _displayNames.Length ? _displayNames[_index] : "Module");
+                string tNow = Json(new
+                {
+                    @event = "state",
+                    playing = _tracker.Playing,
+                    paused = _tracker.Paused,
+                    index = _index,
+                    count = _items.Count,
+                    title = tTitle,
+                    artist = _tracker.TrackerType,
+                    position = (long)tPos,
+                    length = (long)tLen,
+                    seekable = true,
+                    video = show,
+                });
+                if (tNow != _last)
+                {
+                    _last = tNow;
+                    _playbackChanged?.Invoke(_tracker.Playing, _tracker.Paused, tTitle, tPos, tLen, true);
+                    _write(tNow);
+                }
+                return;
+            }
+        }
+
         int state = LibVlc.libvlc_media_player_get_state(_player);
         if (_wanted && state is LibVlc.Ended or LibVlc.Error) Finished(state);
 
@@ -315,7 +439,9 @@ internal sealed class Player
         long sinceStart = Environment.TickCount64 - _startedAtMs;
         bool tuning = _wanted && (state is LibVlc.NothingSpecial or LibVlc.Opening or LibVlc.Buffering
             || (state is LibVlc.Stopped or LibVlc.Playing && !video && sinceStart < 5000));
-        if (video)
+        bool activeAudio = !video && state is LibVlc.Playing or LibVlc.Paused;
+        bool wantMusicWindow = activeAudio && _showMusicCrt;
+        if (video || wantMusicWindow)
         {
             _videoVisible = true;
             bool raise = _raisePending;
@@ -336,11 +462,23 @@ internal sealed class Player
         bool playing = state is LibVlc.Playing or LibVlc.Opening or LibVlc.Buffering;
         bool paused = state == LibVlc.Paused;
         string? title = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaNowPlaying) ?? LibVlc.Meta(media, LibVlc.MetaTitle);
+        string? artist = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaArtist);
+        string? album = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaAlbum);
+        string? artUrl = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaArtworkUrl);
         string? displayTitle = _index >= 0 && _index < _displayNames.Length && !string.IsNullOrWhiteSpace(_displayNames[_index])
             ? _displayNames[_index] : title;
         double position = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player) / 1000.0);
         double length = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player) / 1000.0);
         bool seekable = LibVlc.libvlc_media_player_is_seekable(_player) != 0;
+        if (activeAudio && media != 0)
+        {
+            string src = _index < _sources.Count ? _sources[_index] : "";
+            _musicChanged?.Invoke(new MusicStageState(src, title ?? displayTitle ?? "Audio", artist, album, artUrl, position, length, playing, _onlineLyrics));
+        }
+        else
+        {
+            _musicChanged?.Invoke(null);
+        }
         if (_pendingStartAt is double targetSec && playing && seekable && length > targetSec + 10)
         {
             _pendingStartAt = null;
@@ -360,7 +498,7 @@ internal sealed class Player
             index = _index,
             count = _items.Count,
             title,
-            artist = media == 0 ? null : LibVlc.Meta(media, LibVlc.MetaArtist),
+            artist,
             position = (long)position,
             length = (long)length,
             seekable,
@@ -403,9 +541,14 @@ internal sealed class Player
     private void Clear()
     {
         _wanted = false;
+        _tracker.Stop();
+        _usingTracker = false;
+        _trackerChanged?.Invoke(null);
+        _musicChanged?.Invoke(null);
         LibVlc.libvlc_media_player_stop(_player);
         foreach (nint item in _items) LibVlc.libvlc_media_release(item);
         _items.Clear();
+        _sources.Clear();
         _displayNames = Array.Empty<string>();
         _index = 0;
     }

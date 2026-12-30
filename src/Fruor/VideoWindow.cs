@@ -39,6 +39,7 @@ internal sealed class VideoWindow : Form
 
     private readonly bool _standalone;
     private readonly Panel _picture = new() { BackColor = Color.Black };
+    private readonly CrtStagePanel _stage = new() { Visible = false };
     private readonly ChannelFlyout _channelFlyout;
     private readonly ControlFlyout _controlFlyout;
     private readonly PlayerFlyout _playerFlyout;
@@ -82,6 +83,7 @@ internal sealed class VideoWindow : Form
     public event Action? FavToggleRequested;
     public event Action? FavModeRequested;
     public event Action? LibraryRequested;
+    public event Action<string, int>? TrackerActionRequested;
     public event Action<int, bool, bool>? TvPrefsChanged;
 
     /// <summary>The window libVLC draws into.</summary>
@@ -156,10 +158,15 @@ internal sealed class VideoWindow : Form
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
+        _stage.ContextMenuStrip = menu;
+        _stage.ChannelMuteClicked += ch => TrackerActionRequested?.Invoke("mute", ch);
+        _stage.ChannelSoloClicked += ch => TrackerActionRequested?.Invoke("solo", ch);
+        _stage.AmigaFilterClicked += () => TrackerActionRequested?.Invoke("amiga", 0);
         DoubleClick += (_, _) => { if (HitBezel(PointToClient(Cursor.Position)) == BezelHit.None) ToggleFullscreen(); };
         _picture.DoubleClick += (_, _) => ToggleFullscreen();
         _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); _osdText = null; Invalidate(); };
         Controls.Add(_picture);
+        Controls.Add(_stage);
     }
 
     protected override bool ShowWithoutActivation => !_standalone;
@@ -250,6 +257,29 @@ internal sealed class VideoWindow : Form
 
     public void SetEpg(IReadOnlyList<EpgItem> items) =>
         BeginInvoke(() => _channelFlyout.SetEpg(items));
+
+    public void SetMusicStage(MusicStageState? state) => BeginInvoke(() =>
+    {
+        _stage.SetMusic(state);
+        SyncStageVisibility();
+    });
+
+    public void SetTrackerStage(TrackerSnapshot? snap) => BeginInvoke(() =>
+    {
+        _stage.SetTracker(snap);
+        SyncStageVisibility();
+    });
+
+    private void SyncStageVisibility()
+    {
+        bool showStage = _stage.HasContent;
+        if (_stage.Visible != showStage)
+        {
+            _stage.Visible = showStage;
+            _picture.Visible = !showStage;
+            if (showStage) _stage.BringToFront();
+        }
+    }
 
     public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster) => BeginInvoke(() =>
     {
@@ -459,6 +489,8 @@ internal sealed class VideoWindow : Form
         else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
         else if (e.KeyCode == Keys.E) { ToggleGuideMode(); e.Handled = true; }
+        else if (e.KeyCode == Keys.L && _stage.HasContent) { _stage.ToggleSecondaryView(); e.Handled = true; }
+        else if (e.KeyCode == Keys.A && _stage.HasContent) { TrackerActionRequested?.Invoke("amiga", 0); e.Handled = true; }
         else if (e.KeyCode == Keys.R) { SeekRequested?.Invoke(0); ShowOsd("RESTARTED 0:00"); e.Handled = true; }
         else if (_standalone && e.KeyCode == Keys.O) { LibraryRequested?.Invoke(); e.Handled = true; }
         else if (e.KeyCode == Keys.Space) { PlayPauseRequested?.Invoke(); e.Handled = true; }
@@ -656,15 +688,23 @@ internal sealed class VideoWindow : Form
             _picture.Bounds = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
             _picture.Region?.Dispose();
             _picture.Region = null;
+            _stage.Bounds = _picture.Bounds;
+            _stage.Region?.Dispose();
+            _stage.Region = null;
             _cropRatio = null;
             return;
         }
         Rectangle screen = ScreenBounds;
         _picture.Bounds = screen;
+        _stage.Bounds = screen;
         UpdateCrop();
-        using GraphicsPath round = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), Math.Max(8f, screen.Height * ScreenCornerFrac));
+        float cornerR = Math.Max(8f, screen.Height * ScreenCornerFrac);
+        using GraphicsPath round1 = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), cornerR);
         _picture.Region?.Dispose();
-        _picture.Region = new Region(round);
+        _picture.Region = new Region(round1);
+        using GraphicsPath round2 = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), cornerR);
+        _stage.Region?.Dispose();
+        _stage.Region = new Region(round2);
         PositionFlyouts();
     }
 
