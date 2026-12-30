@@ -21,7 +21,8 @@ input closes. Fields are only added.
 
 | Command | Fields | What |
 |---|---|---|
-| `open` | `items` (paths or URLs), `names` (optional), `options` (optional per-item VLC options), `index` | Plays the list from `index` |
+| `open` | `items` (paths or URLs), `names` (optional), `options` (optional per-item VLC options), `index`, `startAt` (optional resume seconds) | Plays the list from `index` |
+| `epg` | `epg` (array of `{ start, end, pct, title, desc }`) | Updates Now/Next & Full TV Guide (`E` key) on the channel flyout |
 | `jump` | `index` | Tunes directly to an item in the loaded list |
 | `disc` | `drive` (`D:`), `index` | Plays an audio CD |
 | `play`, `pause`, `playpause`, `stop`, `next`, `previous` | | Transport controls |

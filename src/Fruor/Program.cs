@@ -7,9 +7,10 @@ using System.Text.Json;
 namespace Fruor;
 
 internal sealed record Command(string Cmd, string[]? Items = null, string[]? Names = null, string[]?[]? Options = null, int Index = 0, string? Drive = null,
-    double Seconds = 0, float Bass = 0, float Treble = 0,
+    double Seconds = 0, double? StartAt = null, float Bass = 0, float Treble = 0,
     float? Brightness = null, float? Contrast = null, float? Saturation = null, int? Volume = null,
-    bool? FavMode = null, bool? Starred = null, int? Glass = null, bool? Fill = null, bool? Glow = null);
+    bool? FavMode = null, bool? Starred = null, int? Glass = null, bool? Fill = null, bool? Glow = null,
+    EpgItem[]? Epg = null);
 
 internal static class Program
 {
@@ -47,7 +48,7 @@ internal static class Program
         nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
-            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs);
+            window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs, window.SetEpg);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
         window.StopRequested += () => player.Send(new Command("stop"));
@@ -139,9 +140,15 @@ internal static class Program
             window.ShowOsd,
             window.SetMuted,
             window.SetSubsActive,
-            window.SetPlaybackState,
+            (playing, paused, title, pos, len, seekable) =>
+            {
+                window.SetPlaybackState(playing, paused, title, pos, len, seekable);
+                if (session != null && !window.IsDisposed && window.IsHandleCreated)
+                    window.BeginInvoke(() => session.OnPlaybackProgress(pos, len, seekable));
+            },
             window.SetFavState,
-            window.SetTvPrefs);
+            window.SetTvPrefs,
+            window.SetEpg);
 
         session = new StandaloneSession(player, window);
 
@@ -168,7 +175,7 @@ internal static class Program
         window.FavModeRequested += () => _ = session.ToggleFavModeAsync();
         window.TvPrefsChanged += (glass, fill, glow) => session.SaveTvPrefs(glass, fill, glow);
         window.LibraryRequested += OpenLibrary;
-        window.Closed += () => player.Send(new Command("quit"));
+        window.Closed += () => { session.FlushResume(); player.Send(new Command("quit")); };
 
         var playing = new Thread(() =>
         {

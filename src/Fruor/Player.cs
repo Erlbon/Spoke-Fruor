@@ -19,6 +19,7 @@ internal sealed class Player
     private readonly Action<bool, bool, string?, double, double, bool>? _playbackChanged;
     private readonly Action<bool, bool>? _favStateChanged;
     private readonly Action<int, bool, bool>? _tvPrefsLoaded;
+    private readonly Action<IReadOnlyList<EpgItem>>? _epgLoaded;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private string[] _displayNames = Array.Empty<string>();
@@ -28,6 +29,7 @@ internal sealed class Player
     private bool _raisePending;
     private bool _videoVisible;
     private long _startedAtMs;
+    private double? _pendingStartAt;
     private bool _cropInitialized;
     private string? _appliedCrop;
     private float _brightness = 1f, _contrast = 1f, _saturation = 1f;
@@ -39,7 +41,8 @@ internal sealed class Player
         Action<string>? osd = null, Action<bool>? muteChanged = null, Action<bool>? subsChanged = null,
         Action<bool, bool, string?, double, double, bool>? playbackChanged = null,
         Action<bool, bool>? favStateChanged = null,
-        Action<int, bool, bool>? tvPrefsLoaded = null)
+        Action<int, bool, bool>? tvPrefsLoaded = null,
+        Action<IReadOnlyList<EpgItem>>? epgLoaded = null)
     {
         _window = window;
         _video = video;
@@ -53,6 +56,7 @@ internal sealed class Player
         _playbackChanged = playbackChanged;
         _favStateChanged = favStateChanged;
         _tvPrefsLoaded = tvPrefsLoaded;
+        _epgLoaded = epgLoaded;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -108,6 +112,7 @@ internal sealed class Player
                         : Path.GetFileNameWithoutExtension(c.Items[i]);
                 _displayNames = displayNames;
                 _channelsLoaded?.Invoke(displayNames, c.Index);
+                _pendingStartAt = c.StartAt is > 0 ? c.StartAt : null;
                 Start(c.Index);
                 break;
             case "jump":
@@ -188,6 +193,17 @@ internal sealed class Player
             case "tvprefs":
                 _tvPrefsLoaded?.Invoke(c.Glass ?? 70, c.Fill ?? true, c.Glow ?? true);
                 break;
+            case "epg":
+                EpgItem[] epgList = c.Epg ?? Array.Empty<EpgItem>();
+                _epgLoaded?.Invoke(epgList);
+                if (epgList.Length > 0)
+                {
+                    EpgItem nowItem = epgList[0];
+                    string span = !string.IsNullOrEmpty(nowItem.Start) && !string.IsNullOrEmpty(nowItem.End)
+                        ? $" ({nowItem.Start}-{nowItem.End})" : "";
+                    _osd?.Invoke($"NOW: {nowItem.Title}{span}");
+                }
+                break;
         }
     }
 
@@ -250,6 +266,7 @@ internal sealed class Player
         _wanted = true;
         _raisePending = true;
         _startedAtMs = Environment.TickCount64;
+        _epgLoaded?.Invoke(Array.Empty<EpgItem>());
         _channelChanged?.Invoke(_index);
         LibVlc.libvlc_media_player_stop(_player);
         LibVlc.libvlc_media_player_set_media(_player, _items[_index]);
@@ -324,6 +341,17 @@ internal sealed class Player
         double position = Math.Max(0, LibVlc.libvlc_media_player_get_time(_player) / 1000.0);
         double length = Math.Max(0, LibVlc.libvlc_media_player_get_length(_player) / 1000.0);
         bool seekable = LibVlc.libvlc_media_player_is_seekable(_player) != 0;
+        if (_pendingStartAt is double targetSec && playing && seekable && length > targetSec + 10)
+        {
+            _pendingStartAt = null;
+            LibVlc.libvlc_media_player_set_time(_player, (long)(targetSec * 1000));
+            position = targetSec;
+            _osd?.Invoke($"RESUMED {FormatTime(targetSec)}  (R: RESTART)");
+        }
+        else if (_pendingStartAt != null && sinceStart > 8000)
+        {
+            _pendingStartAt = null;
+        }
         string now = Json(new
         {
             @event = "state",
@@ -398,6 +426,12 @@ internal sealed class Player
         if (!allowed) return false;
         option = ":" + trimmed;
         return true;
+    }
+
+    private static string FormatTime(double seconds)
+    {
+        var ts = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
     }
 
     private static string Json(object value) => JsonSerializer.Serialize(value);

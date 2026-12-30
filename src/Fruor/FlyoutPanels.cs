@@ -154,22 +154,28 @@ internal abstract class LayeredFlyout : Form
 internal sealed class ChannelFlyout : LayeredFlyout
 {
     private IReadOnlyList<string> _channels = Array.Empty<string>();
+    private IReadOnlyList<EpgItem> _epg = Array.Empty<EpgItem>();
     private int _activeIndex;
     private int _scrollTop;
     private int _hoverRow = -1;
     private bool _glowing = true;
     private bool _favMode;
     private bool _starred;
+    private bool _guideMode;
     private bool _hoverFavMode;
+    private bool _hoverGuide;
     private bool _hoverStar;
 
     public event Action<int>? TuneRequested;
     public event Action? FavModeRequested;
     public event Action? FavToggleRequested;
+    public event Action? GuideModeChanged;
 
     public ChannelFlyout(Form owner) : base(owner) { }
 
     public bool IsGlowing => _glowing;
+    public bool GuideMode => _guideMode;
+    public bool HasEpg => _epg.Count > 0;
 
     public void SetGlowing(bool glowing)
     {
@@ -183,6 +189,27 @@ internal sealed class ChannelFlyout : LayeredFlyout
         _favMode = favMode;
         _starred = starred;
         if (Visible) Redraw();
+    }
+
+    public void SetEpg(IReadOnlyList<EpgItem> items)
+    {
+        _epg = items;
+        if (_epg.Count == 0 && _guideMode)
+        {
+            _guideMode = false;
+            GuideModeChanged?.Invoke();
+        }
+        KeepActiveInView();
+        if (Visible) Redraw();
+    }
+
+    public bool ToggleGuideMode()
+    {
+        if (_epg.Count == 0) return false;
+        _guideMode = !_guideMode;
+        GuideModeChanged?.Invoke();
+        if (Visible) Redraw();
+        return true;
     }
 
     public void UpdateData(IReadOnlyList<string> channels, int activeIndex)
@@ -200,7 +227,8 @@ internal sealed class ChannelFlyout : LayeredFlyout
         if (Visible) Redraw();
     }
 
-    private int VisibleRows => Math.Max(6, (Height - 74) / 22);
+    private int EpgCardHeight => (!_guideMode && _epg.Count > 0) ? 72 : 0;
+    private int VisibleRows => Math.Max(4, (Height - 74 - EpgCardHeight) / 22);
 
     private void KeepActiveInView()
     {
@@ -212,38 +240,143 @@ internal sealed class ChannelFlyout : LayeredFlyout
         _scrollTop = Math.Clamp(_scrollTop, 0, maxTop);
     }
 
-    private RectangleF MatrixArea => new(8, 8, Math.Max(20, Width - 16), Math.Max(40, Height - 42));
-    private RectangleF FavModeRect => new(10, Height - 28, 72, 20);
-    private RectangleF StarRect => new(Width - 98, Height - 28, 88, 20);
+    private RectangleF MatrixArea => new(8, 8, Math.Max(20, Width - 16), Math.Max(40, Height - 42 - EpgCardHeight));
+    private RectangleF FavModeRect => new(10, Height - 28, 66, 20);
+    private RectangleF GuideRect => new((Width - 82) / 2f, Height - 28, 82, 20);
+    private RectangleF StarRect => new(Width - 94, Height - 28, 84, 20);
 
     protected override void RenderSurface(Graphics g)
     {
         // Live see-through smoked glass backdrop driven by the GLASS slider (default 70% see-through)
         int alpha = _glowing ? BackAlpha : Math.Clamp(BackAlpha + 90, 28, 248);
         DrawDecoGlass(g, Width, Height, backAlpha: alpha);
-        DotMatrix.Draw(g, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow,
-            emphasized: true, glowing: _glowing, visibleRows: VisibleRows, drawBackdrop: !_glowing);
+
+        if (_guideMode && _epg.Count > 0)
+        {
+            RenderFullGuide(g);
+        }
+        else
+        {
+            DotMatrix.Draw(g, MatrixArea, _channels, _activeIndex, _scrollTop, _hoverRow,
+                emphasized: true, glowing: _glowing, visibleRows: VisibleRows, drawBackdrop: !_glowing);
+
+            if (_epg.Count > 0)
+                RenderNowNextCard(g, Height - 33 - EpgCardHeight, EpgCardHeight);
+        }
 
         using var sep = new Pen(Color.FromArgb(80, 140, 205, 228), 1f);
         g.DrawLine(sep, 10, Height - 33, Width - 10, Height - 33);
-        using var btnFont = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+        using var btnFont = new Font("Segoe UI", 7.6f, FontStyle.Bold);
         DrawBarMenu(g, FavModeRect, _favMode ? "FAVS" : "ALL", _hoverFavMode, _favMode, btnFont);
+        if (_epg.Count > 0)
+            DrawBarMenu(g, GuideRect, _guideMode ? "CHANNELS" : "GUIDE", _hoverGuide, _guideMode, btnFont);
         DrawBarMenu(g, StarRect, _starred ? "★ SAVED" : "☆ SAVE", _hoverStar, _starred, btnFont);
+    }
+
+    private void RenderNowNextCard(Graphics g, float top, float height)
+    {
+        using var sep = new Pen(Color.FromArgb(85, 140, 205, 228), 1f);
+        g.DrawLine(sep, 10, top, Width - 10, top);
+
+        EpgItem now = _epg[0];
+        using var tagFont = new Font("Consolas", 7.8f, FontStyle.Bold);
+        using var titleFont = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+        using var nextFont = new Font("Segoe UI", 8.0f, FontStyle.Regular);
+        using var cyan = new SolidBrush(Color.FromArgb(245, 118, 232, 252));
+        using var white = new SolidBrush(Color.FromArgb(250, 245, 248, 250));
+        using var dim = new SolidBrush(Color.FromArgb(205, 210, 220, 228));
+        using var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+
+        float x = 12, w = Width - 24;
+        string span = !string.IsNullOrEmpty(now.Start) && !string.IsNullOrEmpty(now.End) ? $"{now.Start}-{now.End}" : "";
+        g.DrawString($"NOW  {span}", tagFont, cyan, new RectangleF(x, top + 5, w, 14), sf);
+        g.DrawString(now.Title, titleFont, white, new RectangleF(x, top + 19, w, 18), sf);
+
+        // Live programme progress bar
+        float barY = top + 40;
+        using (var track = new SolidBrush(Color.FromArgb(55, 255, 255, 255)))
+            g.FillRectangle(track, x, barY, w, 3f);
+        if (now.Pct > 0.005)
+            g.FillRectangle(cyan, x, barY, (float)(w * Math.Clamp(now.Pct, 0, 1)), 3f);
+
+        if (_epg.Count > 1)
+        {
+            EpgItem next = _epg[1];
+            string nextPrefix = !string.IsNullOrEmpty(next.Start) ? $"NEXT {next.Start}  " : "NEXT  ";
+            g.DrawString(nextPrefix + next.Title, nextFont, dim, new RectangleF(x, top + 48, w, 18), sf);
+        }
+    }
+
+    private void RenderFullGuide(Graphics g)
+    {
+        string chName = _activeIndex >= 0 && _activeIndex < _channels.Count ? _channels[_activeIndex] : "TV GUIDE";
+        using var hdrFont = new Font("Consolas", 8.8f, FontStyle.Bold);
+        using var timeFont = new Font("Consolas", 8.0f, FontStyle.Bold);
+        using var titleFont = new Font("Segoe UI", 9.0f, FontStyle.Bold);
+        using var descFont = new Font("Segoe UI", 8.0f, FontStyle.Regular);
+        using var cyan = new SolidBrush(Color.FromArgb(245, 118, 232, 252));
+        using var amber = new SolidBrush(Color.FromArgb(240, 244, 192, 102));
+        using var white = new SolidBrush(Color.FromArgb(250, 246, 248, 250));
+        using var dim = new SolidBrush(Color.FromArgb(205, 214, 222, 230));
+        using var sfOne = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+        using var sfWrap = new StringFormat { Trimming = StringTrimming.EllipsisWord };
+
+        float x = 12, w = Width - 24;
+        g.DrawString($"TV GUIDE  ·  {chName}", hdrFont, cyan, new RectangleF(x, 10, w, 18), sfOne);
+        using (var sep = new Pen(Color.FromArgb(80, 140, 205, 228), 1f))
+            g.DrawLine(sep, 10, 31, Width - 10, 31);
+
+        float y = 38;
+        float maxY = Height - 40;
+        for (int i = 0; i < _epg.Count && y < maxY - 38; i++)
+        {
+            EpgItem item = _epg[i];
+            bool isNow = i == 0;
+            bool hasDesc = !string.IsNullOrWhiteSpace(item.Desc);
+            float cardH = (isNow ? 48f : 38f) + (hasDesc ? 30f : 0f);
+            if (y + cardH > maxY && i > 0) break;
+
+            if (isNow)
+            {
+                using var hl = new SolidBrush(Color.FromArgb(55, 36, 132, 162));
+                g.FillRectangle(hl, 8, y - 3, Width - 16, cardH);
+            }
+
+            string span = !string.IsNullOrEmpty(item.Start) && !string.IsNullOrEmpty(item.End) ? $"{item.Start}–{item.End}" : "";
+            g.DrawString(isNow ? $"● NOW  {span}" : $"  {span}", timeFont, isNow ? cyan : amber, new RectangleF(x, y, w, 15), sfOne);
+            g.DrawString(item.Title, titleFont, white, new RectangleF(x, y + 15, w, 18), sfOne);
+
+            float nextY = y + 34;
+            if (hasDesc)
+            {
+                g.DrawString(item.Desc, descFont, dim, new RectangleF(x, nextY, w, 28), sfWrap);
+                nextY += 30;
+            }
+            if (isNow)
+            {
+                using var track = new SolidBrush(Color.FromArgb(55, 255, 255, 255));
+                g.FillRectangle(track, x, nextY + 2, w, 3f);
+                if (item.Pct > 0.005) g.FillRectangle(cyan, x, nextY + 2, (float)(w * Math.Clamp(item.Pct, 0, 1)), 3f);
+            }
+            y += cardH + 6;
+        }
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         bool hf = FavModeRect.Contains(e.Location);
+        bool hg = _epg.Count > 0 && GuideRect.Contains(e.Location);
         bool hs = StarRect.Contains(e.Location);
         int shown = Math.Min(VisibleRows, Math.Max(0, _channels.Count - _scrollTop));
-        int next = (hf || hs) ? -1 : DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
-        if (next != _hoverRow || hf != _hoverFavMode || hs != _hoverStar)
+        int next = (_guideMode || hf || hg || hs) ? -1 : DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
+        if (next != _hoverRow || hf != _hoverFavMode || hg != _hoverGuide || hs != _hoverStar)
         {
             _hoverRow = next;
             _hoverFavMode = hf;
+            _hoverGuide = hg;
             _hoverStar = hs;
-            Cursor = (next >= 0 || hf || hs) ? Cursors.Hand : Cursors.Default;
+            Cursor = (next >= 0 || hf || hg || hs) ? Cursors.Hand : Cursors.Default;
             Redraw();
         }
     }
@@ -251,10 +384,10 @@ internal sealed class ChannelFlyout : LayeredFlyout
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hoverRow >= 0 || _hoverFavMode || _hoverStar)
+        if (_hoverRow >= 0 || _hoverFavMode || _hoverGuide || _hoverStar)
         {
             _hoverRow = -1;
-            _hoverFavMode = _hoverStar = false;
+            _hoverFavMode = _hoverGuide = _hoverStar = false;
             Cursor = Cursors.Default;
             Redraw();
         }
@@ -265,7 +398,9 @@ internal sealed class ChannelFlyout : LayeredFlyout
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
         if (FavModeRect.Contains(e.Location)) { FavModeRequested?.Invoke(); return; }
+        if (_epg.Count > 0 && GuideRect.Contains(e.Location)) { ToggleGuideMode(); return; }
         if (StarRect.Contains(e.Location)) { FavToggleRequested?.Invoke(); return; }
+        if (_guideMode) return;
         int shown = Math.Min(VisibleRows, Math.Max(0, _channels.Count - _scrollTop));
         int row = DotMatrix.HitRow(MatrixArea, e.Y, shown, VisibleRows);
         if (row >= 0) TuneRequested?.Invoke(_scrollTop + row);
@@ -274,6 +409,7 @@ internal sealed class ChannelFlyout : LayeredFlyout
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
+        if (_guideMode) return;
         int rows = VisibleRows;
         if (_channels.Count <= rows) return;
         int dir = e.Delta > 0 ? -1 : 1;

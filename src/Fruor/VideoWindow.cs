@@ -107,6 +107,7 @@ internal sealed class VideoWindow : Form
         _channelFlyout.TuneRequested += idx => TuneChannelRequested?.Invoke(idx);
         _channelFlyout.FavModeRequested += () => FavModeRequested?.Invoke();
         _channelFlyout.FavToggleRequested += () => FavToggleRequested?.Invoke();
+        _channelFlyout.GuideModeChanged += PositionFlyouts;
 
         _controlFlyout = new ControlFlyout(this);
         _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
@@ -132,6 +133,8 @@ internal sealed class VideoWindow : Form
         _glowGrilleItem.Click += (_, _) => ToggleGrilleStyle();
         var chItem = new ToolStripMenuItem("Channels flyout");
         chItem.Click += (_, _) => ToggleChannelFlyout();
+        var guideItem = new ToolStripMenuItem("TV Guide (E)");
+        guideItem.Click += (_, _) => ToggleGuideMode();
         var ctlItem = new ToolStripMenuItem("Controls flyout");
         ctlItem.Click += (_, _) => ToggleControlFlyout();
         var plyItem = new ToolStripMenuItem("Player flyout");
@@ -149,7 +152,7 @@ internal sealed class VideoWindow : Form
             menu.Items.Add(libItem);
             menu.Items.Add(new ToolStripSeparator());
         }
-        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
+        menu.Items.AddRange([_fullItem, _fillItem, _glowGrilleItem, chItem, guideItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
@@ -245,6 +248,9 @@ internal sealed class VideoWindow : Form
     public void SetFavState(bool favMode, bool starred) =>
         BeginInvoke(() => _channelFlyout.SetFavState(favMode, starred));
 
+    public void SetEpg(IReadOnlyList<EpgItem> items) =>
+        BeginInvoke(() => _channelFlyout.SetEpg(items));
+
     public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster) => BeginInvoke(() =>
     {
         int clamped = Math.Clamp(glassPercent, 0, 100);
@@ -308,6 +314,23 @@ internal sealed class VideoWindow : Form
         if (_channelOpen) { PositionFlyouts(); _channelFlyout.Show(); }
         else { _channelFlyout.Hide(); PositionFlyouts(); }
         Invalidate();
+    }
+
+    private void ToggleGuideMode()
+    {
+        if (_fullscreen) return;
+        if (!_channelFlyout.HasEpg) { ShowOsd("NO TV GUIDE FOR THIS CHANNEL"); return; }
+        if (!_channelOpen)
+        {
+            _channelOpen = true;
+            if (!_channelFlyout.GuideMode) _channelFlyout.ToggleGuideMode();
+            PositionFlyouts();
+            _channelFlyout.Show();
+            Invalidate();
+            return;
+        }
+        _channelFlyout.ToggleGuideMode();
+        PositionFlyouts();
     }
 
     private void ToggleControlFlyout()
@@ -397,8 +420,10 @@ internal sealed class VideoWindow : Form
         // Reserve bottom clearance above PlayerFlyout when open so neither Channels nor Controls ever overlap it
         int bottomReserve = _playerOpen ? plyH + 14 : 6;
 
-        // Wide vertical channel raster flyout (22 chars/row) floating cleanly inside the right edge of the CRT
-        int chW = Math.Clamp((int)(ClientSize.Width * 0.34), 260, 380);
+        // Wide vertical channel raster flyout (expands slightly when showing Full TV Guide synopses)
+        int chW = _channelFlyout.GuideMode
+            ? Math.Clamp((int)(ClientSize.Width * 0.42), 320, 440)
+            : Math.Clamp((int)(ClientSize.Width * 0.34), 260, 380);
         int chH = Math.Max(140, screen.Height - bottomReserve - 10);
         int chX = origin.X + screen.Right - chW - 4;
         _channelFlyout.Bounds = new Rectangle(chX, origin.Y + screen.Top + 8, chW, chH);
@@ -433,6 +458,8 @@ internal sealed class VideoWindow : Form
         else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
         else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
+        else if (e.KeyCode == Keys.E) { ToggleGuideMode(); e.Handled = true; }
+        else if (e.KeyCode == Keys.R) { SeekRequested?.Invoke(0); ShowOsd("RESTARTED 0:00"); e.Handled = true; }
         else if (_standalone && e.KeyCode == Keys.O) { LibraryRequested?.Invoke(); e.Handled = true; }
         else if (e.KeyCode == Keys.Space) { PlayPauseRequested?.Invoke(); e.Handled = true; }
         base.OnKeyDown(e);

@@ -1,6 +1,7 @@
-// Standalone storage, libVLC discovery, M3U parser, and Xtream Codes (Live TV + Movies VOD) client for Spoke-Fruor.
-// Reads and writes the same deck.json schema as Roda's Media room deck (preserving unknown fields via JsonExtensionData)
-// so saved Xtream credentials (DPAPI), remembered M3U lists (DPAPI), Favourites, and TV preferences stay in sync.
+// Standalone storage, libVLC discovery, M3U parser, Xtream Codes (Live TV, Movies VOD, Short EPG),
+// category filtering (auto-compact allowlist/blocklist), and resume position persistence for Spoke-Fruor.
+// Reads and writes the same deck.json schema as Roda's Media room deck (preserving unknown fields via JsonExtensionData).
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -13,9 +14,53 @@ namespace Fruor;
 internal sealed record MediaEntry(
     string Name,
     string Source,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Options = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Options = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StreamId = null);
 
 internal sealed record XtreamCategory(string Id, string Name);
+
+internal sealed record EpgItem(string Start, string End, double Pct, string Title, string Desc);
+
+internal sealed class CategoryFilter
+{
+    /// <summary>"only" (allowlist — future-proof against newly added junk groups) or "hide" (blocklist).</summary>
+    public string Mode { get; set; } = "hide";
+    public List<string> Categories { get; set; } = new();
+
+    public bool Allows(string? categoryName)
+    {
+        string name = (categoryName ?? "").Trim();
+        if (name.Length == 0) return !string.Equals(Mode, "only", StringComparison.OrdinalIgnoreCase);
+        bool listed = Categories.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase));
+        return string.Equals(Mode, "only", StringComparison.OrdinalIgnoreCase) ? listed : !listed;
+    }
+
+    public HashSet<string> ComputeHidden(IEnumerable<string> allCategories)
+    {
+        var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string c in allCategories)
+            if (!Allows(c)) hidden.Add(c);
+        return hidden;
+    }
+
+    public static CategoryFilter? FromHidden(IReadOnlyList<string> allCategories, IReadOnlySet<string> hidden)
+    {
+        var kept = allCategories.Where(c => !hidden.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var hid = allCategories.Where(c => hidden.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (hid.Count == 0) return null;
+        return kept.Count <= hid.Count
+            ? new CategoryFilter { Mode = "only", Categories = kept }
+            : new CategoryFilter { Mode = "hide", Categories = hid };
+    }
+}
+
+internal sealed class ResumeEntry
+{
+    public double Position { get; set; }
+    public double Length { get; set; }
+    public long UpdatedUtc { get; set; }
+}
 
 internal sealed class XtreamAccount
 {
@@ -126,6 +171,8 @@ internal sealed class FruorMemory
     public List<MediaEntry> FavouriteChannels { get; set; } = new();
     public List<SavedSource> SavedChannelLists { get; set; } = new();
     public XtreamAccount? Xtream { get; set; }
+    public Dictionary<string, CategoryFilter> CategoryFilters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ResumeEntry> ResumePositions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int Channel { get; set; }
     public int TvGlassPercent { get; set; } = 70;
     public bool TvFillScreen { get; set; } = true;
@@ -143,10 +190,13 @@ internal static class FruorStore
     public const string SavedTvPrefix = "roda:saved:tv:";
     public const string LiveAll = "roda:xtream:live";
     public const string MoviesAll = "roda:xtream:vod";
+    public const string FilterScopeLive = "xtream:live";
+    public const string FilterScopeMovies = "xtream:movies";
     private const string LivePrefix = "roda:xtream:live:";
     private const string MoviesPrefix = "roda:xtream:vod:";
 
     public static readonly HttpClient Web = new() { Timeout = TimeSpan.FromSeconds(60), MaxResponseContentBufferSize = 150_000_000 };
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset At, List<EpgItem> Items)> EpgCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static readonly IReadOnlyList<MediaEntry> OpenDirectories =
     [
@@ -195,6 +245,66 @@ internal static class FruorStore
             return categoryId.Length > 0;
         }
         return false;
+    }
+
+    /// <summary>Extracts an Xtream Live stream_id from a stream URL when StreamId was not stored (e.g. older Favourites).</summary>
+    public static string? TryExtractLiveStreamId(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)) return null;
+        string[] segs = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segs.Length - 3; i++)
+        {
+            if (string.Equals(segs[i], "live", StringComparison.OrdinalIgnoreCase))
+            {
+                string last = Path.GetFileNameWithoutExtension(segs[i + 3]);
+                if (last.Length > 0 && last.All(char.IsDigit)) return last;
+            }
+        }
+        return null;
+    }
+
+    public static string ResumeKey(string source)
+    {
+        string s = (source ?? "").Trim();
+        if (Uri.TryCreate(s, UriKind.Absolute, out Uri? uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            // Strip username/password credentials from Xtream movie URLs so deck.json never leaks secrets in resume keys
+            string[] segs = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 4 && (string.Equals(segs[0], "movie", StringComparison.OrdinalIgnoreCase) || string.Equals(segs[0], "series", StringComparison.OrdinalIgnoreCase)))
+                return $"xtream:{segs[0].ToLowerInvariant()}:{uri.Host.ToLowerInvariant()}:{segs[^1]}";
+            return $"{uri.Scheme}://{uri.Host}{uri.AbsolutePath}";
+        }
+        return s.ToLowerInvariant();
+    }
+
+    public static double? GetResumeSeconds(FruorMemory memory, string source)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return null;
+        string key = ResumeKey(source);
+        if (!memory.ResumePositions.TryGetValue(key, out ResumeEntry? entry)) return null;
+        if (entry.Position < 15 || entry.Length < 90 || entry.Position >= entry.Length - 20) return null;
+        return entry.Position;
+    }
+
+    public static bool RecordResume(FruorMemory memory, string source, double position, double length, bool seekable)
+    {
+        if (!seekable || string.IsNullOrWhiteSpace(source) || length < 90) return false;
+        string key = ResumeKey(source);
+        if (position < 15 || position >= length - 20 || position / length >= 0.94)
+            return memory.ResumePositions.Remove(key);
+
+        memory.ResumePositions[key] = new ResumeEntry
+        {
+            Position = Math.Round(position, 1),
+            Length = Math.Round(length, 1),
+            UpdatedUtc = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+        };
+        if (memory.ResumePositions.Count > 100)
+        {
+            foreach (string old in memory.ResumePositions.OrderBy(kv => kv.Value.UpdatedUtc).Take(memory.ResumePositions.Count - 100).Select(kv => kv.Key).ToList())
+                memory.ResumePositions.Remove(old);
+        }
+        return true;
     }
 
     /// <summary>Finds libvlc.dll on this PC when Fruor is opened standalone (checks beside Roda, Roda's VLC part folder, and standard VLC installs).</summary>
@@ -266,6 +376,8 @@ internal static class FruorStore
                 var mem = JsonSerializer.Deserialize<FruorMemory>(File.ReadAllText(path)) ?? new FruorMemory();
                 mem.FavouriteChannels ??= new();
                 mem.SavedChannelLists ??= new();
+                mem.CategoryFilters = new Dictionary<string, CategoryFilter>(mem.CategoryFilters ?? new(), StringComparer.OrdinalIgnoreCase);
+                mem.ResumePositions = new Dictionary<string, ResumeEntry>(mem.ResumePositions ?? new(), StringComparer.OrdinalIgnoreCase);
                 return mem;
             }
         }
@@ -355,7 +467,7 @@ internal static class FruorStore
         return body;
     }
 
-    private static string ApiUrl(XtreamAccount account, string? action = null, string? categoryId = null)
+    private static string ApiUrl(XtreamAccount account, string? action = null, string? categoryId = null, string? streamId = null, int? limit = null)
     {
         string server = NormalizeServer(account.Server ?? "");
         string u = Uri.EscapeDataString(account.Username ?? "");
@@ -363,6 +475,8 @@ internal static class FruorStore
         var sb = new StringBuilder($"{server}/player_api.php?username={u}&password={p}");
         if (!string.IsNullOrEmpty(action)) sb.Append("&action=").Append(action);
         if (!string.IsNullOrEmpty(categoryId)) sb.Append("&category_id=").Append(Uri.EscapeDataString(categoryId));
+        if (!string.IsNullOrEmpty(streamId)) sb.Append("&stream_id=").Append(Uri.EscapeDataString(streamId));
+        if (limit.HasValue) sb.Append("&limit=").Append(limit.Value);
         return sb.ToString();
     }
 
@@ -398,7 +512,8 @@ internal static class FruorStore
         return list;
     }
 
-    public static async Task<List<MediaEntry>> LoadXtreamStreamsAsync(XtreamAccount account, bool movies, string? categoryId)
+    public static async Task<List<MediaEntry>> LoadXtreamStreamsAsync(
+        XtreamAccount account, bool movies, string? categoryId, IReadOnlyDictionary<string, string>? categoryNames = null)
     {
         string json = await FetchAsync(ApiUrl(account, movies ? "get_vod_streams" : "get_live_streams", categoryId), account.UserAgent).ConfigureAwait(false);
         var list = new List<MediaEntry>();
@@ -414,18 +529,63 @@ internal static class FruorStore
             string? id = ReadStr(el, "stream_id");
             string? name = ReadStr(el, "name");
             if (string.IsNullOrEmpty(id) || string.IsNullOrWhiteSpace(name)) continue;
+            string? catId = ReadStr(el, "category_id");
+            string? group = !string.IsNullOrEmpty(catId) && categoryNames != null && categoryNames.TryGetValue(catId, out string? gName)
+                ? gName : catId;
             string url = movies
                 ? $"{server}/movie/{u}/{p}/{id}.{SanitizeExt(ReadStr(el, "container_extension"))}"
                 : $"{server}/live/{u}/{p}/{id}.ts";
-            list.Add(new MediaEntry(name.Trim(), url, opts));
+            list.Add(new MediaEntry(name.Trim(), url, opts, group, movies ? null : id));
         }
         return list;
+    }
+
+    public static async Task<List<EpgItem>> LoadXtreamShortEpgAsync(XtreamAccount account, string streamId, int limit = 6)
+    {
+        if (string.IsNullOrWhiteSpace(streamId)) return new();
+        string cacheKey = $"{account.Server}|{streamId}";
+        if (EpgCache.TryGetValue(cacheKey, out var hit) && (DateTimeOffset.UtcNow - hit.At) < TimeSpan.FromMinutes(5))
+            return hit.Items;
+
+        var items = new List<EpgItem>();
+        try
+        {
+            string json = await FetchAsync(ApiUrl(account, "get_short_epg", streamId: streamId, limit: limit), account.UserAgent).ConfigureAwait(false);
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("epg_listings", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+                return items;
+
+            DateTimeOffset now = DateTimeOffset.Now;
+            foreach (JsonElement el in arr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.Object) continue;
+                string title = DecodeEpgText(ReadStr(el, "title"));
+                if (string.IsNullOrWhiteSpace(title)) continue;
+                string desc = DecodeEpgText(ReadStr(el, "description"));
+
+                DateTimeOffset? start = ParseEpgTime(el, "start_timestamp", "start");
+                DateTimeOffset? end = ParseEpgTime(el, "stop_timestamp", "end");
+                if (end.HasValue && end.Value < now.AddMinutes(-2)) continue;
+
+                double pct = 0;
+                if (start.HasValue && end.HasValue && end.Value > start.Value && now >= start.Value)
+                    pct = Math.Clamp((now - start.Value).TotalSeconds / (end.Value - start.Value).TotalSeconds, 0.0, 1.0);
+
+                string sStr = start?.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) ?? "";
+                string eStr = end?.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) ?? "";
+                items.Add(new EpgItem(sStr, eStr, pct, title.Trim(), desc.Trim()));
+            }
+            EpgCache[cacheKey] = (DateTimeOffset.UtcNow, items);
+        }
+        catch { }
+        return items;
     }
 
     public static List<MediaEntry> ParseM3u(string text, string? folder)
     {
         var items = new List<MediaEntry>();
         string? name = null;
+        string? group = null;
         List<string>? options = null;
         foreach (string raw in (text ?? "").Split('\n'))
         {
@@ -434,6 +594,7 @@ internal static class FruorStore
             if (line.StartsWith("#EXTINF", StringComparison.OrdinalIgnoreCase))
             {
                 name = ExtName(line);
+                group = Attr(line, "group-title");
                 ExtractOpt(line, "http-user-agent", "user-agent", "http-user-agent", ref options);
                 ExtractOpt(line, "http-referrer", "http-referer", "http-referrer", ref options);
                 continue;
@@ -447,11 +608,44 @@ internal static class FruorStore
             if (line[0] == '#') continue;
             string source = line.Contains("://") || Path.IsPathRooted(line) || folder == null ? line : Path.GetFullPath(Path.Combine(folder, line));
             string display = name ?? (source.Contains("://") ? SafeDisplayUrl(source) : Path.GetFileNameWithoutExtension(source));
-            items.Add(new MediaEntry(display, source, options));
+            items.Add(new MediaEntry(display, source, options, string.IsNullOrWhiteSpace(group) ? null : group));
             name = null;
+            group = null;
             options = null;
         }
         return items;
+    }
+
+    public static List<MediaEntry> ApplyCategoryFilter(List<MediaEntry> entries, CategoryFilter? filter) =>
+        filter == null ? entries : entries.Where(e => filter.Allows(e.Group)).ToList();
+
+    public static string DecodeEpgText(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string trimmed = raw.Trim();
+        if (trimmed.Length >= 4 && trimmed.Length % 4 == 0 && !trimmed.Contains(' '))
+        {
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(trimmed);
+                string decoded = Encoding.UTF8.GetString(bytes);
+                if (!decoded.Contains('\uFFFD') && !decoded.Any(c => char.IsControl(c) && c != '\r' && c != '\n' && c != '\t'))
+                    return decoded;
+            }
+            catch (FormatException) { }
+        }
+        return trimmed;
+    }
+
+    private static DateTimeOffset? ParseEpgTime(JsonElement el, string tsProp, string strProp)
+    {
+        string? ts = ReadStr(el, tsProp);
+        if (!string.IsNullOrWhiteSpace(ts) && long.TryParse(ts, NumberStyles.Integer, CultureInfo.InvariantCulture, out long unix) && unix > 1_000_000_000)
+            return DateTimeOffset.FromUnixTimeSeconds(unix);
+        string? str = ReadStr(el, strProp);
+        if (!string.IsNullOrWhiteSpace(str) && DateTimeOffset.TryParse(str, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset dt))
+            return dt;
+        return null;
     }
 
     private static string? ExtName(string line)

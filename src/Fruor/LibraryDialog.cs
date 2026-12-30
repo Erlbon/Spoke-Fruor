@@ -10,16 +10,27 @@ internal sealed class StandaloneSession
     private readonly string _memoryPath = FruorStore.MemoryPath();
     private readonly Player _player;
     private readonly VideoWindow _window;
+    private List<MediaEntry> _rawList = new();
     private List<MediaEntry> _currentList = new();
     private List<XtreamCategory> _liveCats = new();
     private List<XtreamCategory> _movieCats = new();
     private bool _catsLoaded;
     private int _currentIndex;
+    private string? _playingSource;
+    private double _lastPos;
+    private double _lastLen;
+    private bool _lastSeekable;
+    private long _lastResumeSavedTick;
+    private int _epgTicket;
 
     public FruorMemory Memory { get; }
     public IReadOnlyList<MediaEntry> CurrentList => _currentList;
     public IReadOnlyList<XtreamCategory> LiveCategories => _liveCats;
     public IReadOnlyList<XtreamCategory> MovieCategories => _movieCats;
+    public IReadOnlyList<XtreamCategory> VisibleLiveCategories =>
+        FilterCategories(_liveCats, FruorStore.FilterScopeLive);
+    public IReadOnlyList<XtreamCategory> VisibleMovieCategories =>
+        FilterCategories(_movieCats, FruorStore.FilterScopeMovies);
     public bool HasXtream => Memory.Xtream is { HasCredentials: true };
     public bool ViewingFavourites => string.Equals(Memory.Channels, FruorStore.FavouritesSource, StringComparison.OrdinalIgnoreCase);
 
@@ -51,8 +62,116 @@ internal sealed class StandaloneSession
 
     public void OnChannelIndex(int index)
     {
+        FlushResume();
         _currentIndex = index;
-        if (index >= 0 && index < _currentList.Count) Memory.Channel = index;
+        if (index >= 0 && index < _currentList.Count)
+        {
+            Memory.Channel = index;
+            _playingSource = _currentList[index].Source;
+            _lastPos = 0;
+            _lastLen = 0;
+            _lastSeekable = false;
+            TriggerEpg(_currentList[index]);
+        }
+        SyncFavState();
+    }
+
+    public void OnPlaybackProgress(double position, double length, bool seekable)
+    {
+        _lastPos = position;
+        _lastLen = length;
+        _lastSeekable = seekable;
+        if (!seekable || string.IsNullOrEmpty(_playingSource) || length < 90) return;
+        long now = Environment.TickCount64;
+        if (now - _lastResumeSavedTick >= 12_000)
+        {
+            _lastResumeSavedTick = now;
+            if (FruorStore.RecordResume(Memory, _playingSource, position, length, seekable)) Save();
+        }
+    }
+
+    public void FlushResume()
+    {
+        if (!string.IsNullOrEmpty(_playingSource) && _lastSeekable && _lastLen >= 90)
+        {
+            if (FruorStore.RecordResume(Memory, _playingSource, _lastPos, _lastLen, _lastSeekable)) Save();
+        }
+    }
+
+    private void TriggerEpg(MediaEntry entry)
+    {
+        if (!HasXtream) return;
+        string? streamId = entry.StreamId ?? FruorStore.TryExtractLiveStreamId(entry.Source);
+        if (string.IsNullOrEmpty(streamId)) return;
+        int ticket = Interlocked.Increment(ref _epgTicket);
+        XtreamAccount acct = Memory.Xtream!;
+        _ = Task.Run(async () =>
+        {
+            List<EpgItem> items = await FruorStore.LoadXtreamShortEpgAsync(acct, streamId).ConfigureAwait(false);
+            if (ticket != Volatile.Read(ref _epgTicket)) return;
+            if (items.Count > 0) _player.Send(new Command("epg", Epg: items.ToArray()));
+        });
+    }
+
+    private IReadOnlyList<XtreamCategory> FilterCategories(List<XtreamCategory> cats, string scope)
+    {
+        if (!Memory.CategoryFilters.TryGetValue(scope, out CategoryFilter? filter)) return cats;
+        return cats.Where(c => filter.Allows(c.Name)).ToList();
+    }
+
+    public string? ActiveFilterScope(int activeTab)
+    {
+        if (activeTab == 0) return null;
+        if (activeTab == 2) return HasXtream && _movieCats.Count > 0 ? FruorStore.FilterScopeMovies : null;
+        if (FruorStore.TryParseXtreamSource(Memory.Channels, out bool vod, out _))
+            return vod ? (HasXtream && _movieCats.Count > 0 ? FruorStore.FilterScopeMovies : null)
+                       : (HasXtream && _liveCats.Count > 0 ? FruorStore.FilterScopeLive : null);
+        if (!string.IsNullOrWhiteSpace(Memory.Channels) && _rawList.Any(e => !string.IsNullOrWhiteSpace(e.Group)))
+            return Memory.Channels;
+        return null;
+    }
+
+    public List<(string Name, int Count)> BuildFilterCategories(string scope)
+    {
+        if (string.Equals(scope, FruorStore.FilterScopeLive, StringComparison.OrdinalIgnoreCase))
+        {
+            var counts = _rawList.Where(e => !string.IsNullOrWhiteSpace(e.Group))
+                .GroupBy(e => e.Group!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            return _liveCats.Select(c => (c.Name, counts.GetValueOrDefault(c.Name))).ToList();
+        }
+        if (string.Equals(scope, FruorStore.FilterScopeMovies, StringComparison.OrdinalIgnoreCase))
+        {
+            var counts = _rawList.Where(e => !string.IsNullOrWhiteSpace(e.Group))
+                .GroupBy(e => e.Group!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            return _movieCats.Select(c => (c.Name, counts.GetValueOrDefault(c.Name))).ToList();
+        }
+        return _rawList
+            .GroupBy(e => string.IsNullOrWhiteSpace(e.Group) ? "Ungrouped" : e.Group!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (g.Key, g.Count()))
+            .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public void SaveCategoryFilter(string scope, CategoryFilter? filter)
+    {
+        if (filter == null) Memory.CategoryFilters.Remove(scope);
+        else Memory.CategoryFilters[scope] = filter;
+        Save();
+        ReapplyActiveFilter();
+        Changed?.Invoke();
+    }
+
+    private void ReapplyActiveFilter()
+    {
+        string? scope = FruorStore.TryParseXtreamSource(Memory.Channels, out bool vod, out string? catId)
+            ? (catId == null ? (vod ? FruorStore.FilterScopeMovies : FruorStore.FilterScopeLive) : null)
+            : (ViewingFavourites ? null : Memory.Channels);
+        CategoryFilter? filter = scope != null && Memory.CategoryFilters.TryGetValue(scope, out var f) ? f : null;
+        _currentList = FruorStore.ApplyCategoryFilter(_rawList, filter);
+        int startIdx = Math.Clamp(Memory.Channel, 0, Math.Max(0, _currentList.Count - 1));
+        _window.SetChannels(_currentList.Select(c => c.Name).ToList(), startIdx);
         SyncFavState();
     }
 
@@ -207,13 +326,18 @@ internal sealed class StandaloneSession
         {
             if (string.Equals(stored, FruorStore.FavouritesSource, StringComparison.OrdinalIgnoreCase))
             {
-                _currentList = new List<MediaEntry>(Memory.FavouriteChannels);
+                _rawList = new List<MediaEntry>(Memory.FavouriteChannels);
+                _currentList = new List<MediaEntry>(_rawList);
             }
             else if (FruorStore.TryParseXtreamSource(stored, out bool movies, out string? catId))
             {
-                if (!HasXtream) { _currentList = new(); return "Sign in to Xtream Codes first."; }
+                if (!HasXtream) { _rawList = new(); _currentList = new(); return "Sign in to Xtream Codes first."; }
                 await EnsureCategoriesAsync();
-                _currentList = await FruorStore.LoadXtreamStreamsAsync(Memory.Xtream!, movies, catId);
+                var catMap = (movies ? _movieCats : _liveCats).ToDictionary(c => c.Id, c => c.Name, StringComparer.OrdinalIgnoreCase);
+                _rawList = await FruorStore.LoadXtreamStreamsAsync(Memory.Xtream!, movies, catId, catMap);
+                string scope = movies ? FruorStore.FilterScopeMovies : FruorStore.FilterScopeLive;
+                CategoryFilter? filter = catId == null && Memory.CategoryFilters.TryGetValue(scope, out var f) ? f : null;
+                _currentList = FruorStore.ApplyCategoryFilter(_rawList, filter);
             }
             else
             {
@@ -224,10 +348,12 @@ internal sealed class StandaloneSession
                     string id = stored[FruorStore.SavedTvPrefix.Length..];
                     resolved = Memory.SavedChannelLists.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase))?.ReadSource() ?? "";
                 }
-                if (string.IsNullOrWhiteSpace(resolved)) { _currentList = new(); return "Saved playlist not found."; }
+                if (string.IsNullOrWhiteSpace(resolved)) { _rawList = new(); _currentList = new(); return "Saved playlist not found."; }
                 bool remote = resolved.StartsWith("http", StringComparison.OrdinalIgnoreCase);
                 string text = remote ? await FruorStore.FetchAsync(resolved, Memory.Xtream?.UserAgent) : await File.ReadAllTextAsync(resolved);
-                _currentList = FruorStore.ParseM3u(text, remote ? null : Path.GetDirectoryName(resolved));
+                _rawList = FruorStore.ParseM3u(text, remote ? null : Path.GetDirectoryName(resolved));
+                CategoryFilter? filter = Memory.CategoryFilters.TryGetValue(stored, out var f) ? f : null;
+                _currentList = FruorStore.ApplyCategoryFilter(_rawList, filter);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException or System.Text.Json.JsonException or UriFormatException)
@@ -248,29 +374,39 @@ internal sealed class StandaloneSession
     public void PlayIndex(int index)
     {
         if (index < 0 || index >= _currentList.Count) return;
+        FlushResume();
         _currentIndex = index;
         Memory.Channel = index;
+        _playingSource = _currentList[index].Source;
         Save();
+        double? startAt = FruorStore.GetResumeSeconds(Memory, _currentList[index].Source);
         _player.Send(new Command(
             "open",
             Items: _currentList.Select(c => c.Source).ToArray(),
             Names: _currentList.Select(c => c.Name).ToArray(),
             Options: _currentList.Select(c => c.Options?.ToArray()).ToArray(),
-            Index: index));
+            Index: index,
+            StartAt: startAt));
+        TriggerEpg(_currentList[index]);
         SyncFavState();
     }
 
     public void PlayLocalFiles(string[] files)
     {
         if (files.Length == 0) return;
-        _currentList = files.Select(f => new MediaEntry(Path.GetFileNameWithoutExtension(f), f)).ToList();
+        FlushResume();
+        _rawList = files.Select(f => new MediaEntry(Path.GetFileNameWithoutExtension(f), f)).ToList();
+        _currentList = new List<MediaEntry>(_rawList);
         _currentIndex = 0;
+        _playingSource = _currentList[0].Source;
         _window.SetChannels(_currentList.Select(c => c.Name).ToList(), 0);
+        double? startAt = FruorStore.GetResumeSeconds(Memory, _currentList[0].Source);
         _player.Send(new Command(
             "open",
             Items: _currentList.Select(c => c.Source).ToArray(),
             Names: _currentList.Select(c => c.Name).ToArray(),
-            Index: 0));
+            Index: 0,
+            StartAt: startAt));
         SyncFavState();
     }
 }
@@ -285,6 +421,7 @@ internal sealed class LibraryDialog : Form
     private readonly Button _tabLive = new();
     private readonly Button _tabMovies = new();
     private readonly ComboBox _sourceBox = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly Button _btnFilterCats = new();
     private readonly Button _removeSaved = new() { Text = "×", Width = 30 };
     private readonly TextBox _filter = new() { PlaceholderText = "Filter channels or movies..." };
     private readonly ListBox _list = new() { IntegralHeight = false };
@@ -345,9 +482,10 @@ internal sealed class LibraryDialog : Form
         tabs.Controls.AddRange([_tabFavs, _tabLive, _tabMovies]);
         root.Controls.Add(tabs, 0, 0);
 
-        // Row 1: Category / source picker + remove saved
-        var srcRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 0, 8) };
+        // Row 1: Category / source picker + Filter categories + remove saved
+        var srcRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 0, 0, 8) };
         srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _sourceBox.Dock = DockStyle.Fill;
         _sourceBox.BackColor = Color.FromArgb(14, 17, 21);
@@ -358,6 +496,9 @@ internal sealed class LibraryDialog : Form
             if (_suppressPicker || _sourceBox.SelectedIndex < 0 || _sourceBox.SelectedIndex >= _pickerItems.Count) return;
             await SwitchSourceAsync(_pickerItems[_sourceBox.SelectedIndex].Source);
         };
+        StyleBtn(_btnFilterCats, "Filter...");
+        _btnFilterCats.Margin = new Padding(6, 0, 0, 0);
+        _btnFilterCats.Click += (_, _) => OpenCategoryFilter();
         StyleBtn(_removeSaved, "×");
         _removeSaved.Margin = new Padding(6, 0, 0, 0);
         _removeSaved.Click += async (_, _) =>
@@ -371,7 +512,8 @@ internal sealed class LibraryDialog : Form
             }
         };
         srcRow.Controls.Add(_sourceBox, 0, 0);
-        srcRow.Controls.Add(_removeSaved, 1, 0);
+        srcRow.Controls.Add(_btnFilterCats, 1, 0);
+        srcRow.Controls.Add(_removeSaved, 2, 0);
         root.Controls.Add(srcRow, 0, 1);
 
         // Row 2: Search filter
@@ -511,7 +653,7 @@ internal sealed class LibraryDialog : Form
                 if (_session.HasXtream)
                 {
                     _pickerItems.Add(("Xtream — Live TV", FruorStore.LiveAll));
-                    foreach (var c in _session.LiveCategories) _pickerItems.Add(($"Xtream Live — {c.Name}", FruorStore.LiveCategory(c.Id)));
+                    foreach (var c in _session.VisibleLiveCategories) _pickerItems.Add(($"Xtream Live — {c.Name}", FruorStore.LiveCategory(c.Id)));
                 }
                 foreach (var s in _session.Memory.SavedChannelLists) _pickerItems.Add((s.Name, FruorStore.SavedTvPrefix + s.Id));
                 foreach (var d in FruorStore.OpenDirectories) _pickerItems.Add((d.Name, d.Source));
@@ -519,7 +661,7 @@ internal sealed class LibraryDialog : Form
             else if (_activeTab == 2 && _session.HasXtream)
             {
                 _pickerItems.Add(("Xtream — Movies", FruorStore.MoviesAll));
-                foreach (var c in _session.MovieCategories) _pickerItems.Add(($"Xtream Movies — {c.Name}", FruorStore.MoviesCategory(c.Id)));
+                foreach (var c in _session.VisibleMovieCategories) _pickerItems.Add(($"Xtream Movies — {c.Name}", FruorStore.MoviesCategory(c.Id)));
             }
 
             _sourceBox.Visible = _pickerItems.Count > 0;
@@ -529,8 +671,36 @@ internal sealed class LibraryDialog : Form
             if (sel < 0 && _pickerItems.Count > 0) sel = 0;
             if (sel >= 0) _sourceBox.SelectedIndex = sel;
             _removeSaved.Visible = sel >= 0 && _pickerItems[sel].Source.StartsWith(FruorStore.SavedTvPrefix, StringComparison.OrdinalIgnoreCase);
+
+            string? scope = _session.ActiveFilterScope(_activeTab);
+            _btnFilterCats.Visible = scope != null;
+            if (scope != null)
+            {
+                bool active = _session.Memory.CategoryFilters.ContainsKey(scope);
+                StyleBtn(_btnFilterCats, active ? "Filter (active)" : "Filter...", hot: active);
+                _btnFilterCats.Margin = new Padding(6, 0, 0, 0);
+            }
         }
         finally { _suppressPicker = false; }
+    }
+
+    private void OpenCategoryFilter()
+    {
+        string? scope = _session.ActiveFilterScope(_activeTab);
+        if (scope == null) return;
+        var cats = _session.BuildFilterCategories(scope);
+        if (cats.Count == 0) return;
+        _session.Memory.CategoryFilters.TryGetValue(scope, out CategoryFilter? existing);
+        string title = scope == FruorStore.FilterScopeLive ? "Filter Live TV Categories"
+            : scope == FruorStore.FilterScopeMovies ? "Filter Movie Categories"
+            : "Filter Playlist Groups";
+        using var dlg = new CategoryFilterDialog(title, cats, existing);
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            _session.SaveCategoryFilter(scope, dlg.ResultFilter);
+            RebuildPicker();
+            RefreshList();
+        }
     }
 
     private async Task SwitchSourceAsync(string source)
