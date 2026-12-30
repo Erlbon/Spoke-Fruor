@@ -42,6 +42,7 @@ internal sealed class VideoWindow : Form
     private readonly ChannelFlyout _channelFlyout;
     private readonly ControlFlyout _controlFlyout;
     private readonly PlayerFlyout _playerFlyout;
+    private readonly CrtWarmupOverlay _crtOverlay;
     private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
     private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
 
@@ -54,6 +55,7 @@ internal sealed class VideoWindow : Form
     private bool _controlOpen;
     private bool _playerOpen;
     private bool _subsActive;
+    private bool _powerOffFinished;
     private FormBorderStyle _savedBorder;
     private Rectangle _savedBounds;
     private FormWindowState _savedState;
@@ -122,6 +124,8 @@ internal sealed class VideoWindow : Form
         _playerFlyout.FillToggled += ToggleCrop;
         _playerFlyout.FullscreenRequested += ToggleFullscreen;
 
+        _crtOverlay = new CrtWarmupOverlay(this);
+
         var menu = new ContextMenuStrip();
         _fullItem.Click += (_, _) => ToggleFullscreen();
         _fillItem.Click += (_, _) => ToggleCrop();
@@ -179,18 +183,49 @@ internal sealed class VideoWindow : Form
         }
         if (wanted)
         {
-            bool wasHidden = !Visible;
-            if (wasHidden) Show();
+            bool wasHidden = !Visible || _crtOverlay.IsPoweringOff;
+            _crtOverlay.Cancel();
+            if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (wasHidden || raise) RaiseToFront();
             PositionFlyouts();
+            if (wasHidden) TriggerPowerOn();
         }
-        else if (Visible)
+        else if (Visible && !_crtOverlay.IsPoweringOff)
         {
             HideFlyouts();
-            Hide();
+            TriggerPowerOff(() => { if (!IsDisposed && Visible) Hide(); });
         }
     });
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (_standalone) TriggerPowerOn();
+    }
+
+    private (Rectangle Rect, float Radius) CrtOverlayGeometry()
+    {
+        Point origin = PointToScreen(Point.Empty);
+        if (_fullscreen)
+            return (new Rectangle(origin.X, origin.Y, ClientSize.Width, ClientSize.Height), 0f);
+        Rectangle screen = ScreenBounds;
+        return (new Rectangle(origin.X + screen.Left, origin.Y + screen.Top, screen.Width, screen.Height), Math.Max(8f, screen.Height * ScreenCornerFrac));
+    }
+
+    private void TriggerPowerOn()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) return;
+        var (rect, radius) = CrtOverlayGeometry();
+        _crtOverlay.PlayOn(rect, radius);
+    }
+
+    private void TriggerPowerOff(Action onFinished)
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) { onFinished(); return; }
+        var (rect, radius) = CrtOverlayGeometry();
+        _crtOverlay.PlayOff(rect, radius, onFinished);
+    }
 
     public void SetChannelIndex(int index) => BeginInvoke(() => _channelFlyout.SetActive(index));
 
@@ -374,6 +409,12 @@ internal sealed class VideoWindow : Form
         int ctlY = Math.Max(origin.Y + screen.Top + 8, origin.Y + screen.Bottom - bottomReserve - _controlFlyout.Height);
         _controlFlyout.Location = new Point(ctlX, ctlY);
         if (_controlOpen && !_controlFlyout.Visible) _controlFlyout.Show();
+
+        if (_crtOverlay?.Visible == true)
+        {
+            var (rect, radius) = CrtOverlayGeometry();
+            _crtOverlay.SyncBounds(rect, radius);
+        }
     }
 
     protected override void OnMove(EventArgs e)
@@ -401,6 +442,18 @@ internal sealed class VideoWindow : Form
     {
         if (_standalone)
         {
+            if (e.CloseReason == CloseReason.UserClosing && !_powerOffFinished && !_crtOverlay.IsPoweringOff && Visible && WindowState != FormWindowState.Minimized)
+            {
+                e.Cancel = true;
+                HideFlyouts();
+                TriggerPowerOff(() =>
+                {
+                    _powerOffFinished = true;
+                    if (!IsDisposed) Close();
+                });
+                return;
+            }
+            _crtOverlay.Cancel();
             HideFlyouts();
             Closed?.Invoke();
         }
@@ -408,8 +461,20 @@ internal sealed class VideoWindow : Form
         {
             e.Cancel = true;
             HideFlyouts();
-            Hide();
-            Closed?.Invoke();
+            if (!_crtOverlay.IsPoweringOff && Visible && WindowState != FormWindowState.Minimized)
+            {
+                TriggerPowerOff(() =>
+                {
+                    if (!IsDisposed && Visible) Hide();
+                    Closed?.Invoke();
+                });
+            }
+            else
+            {
+                _crtOverlay.Cancel();
+                Hide();
+                Closed?.Invoke();
+            }
         }
         base.OnFormClosing(e);
     }
@@ -419,6 +484,7 @@ internal sealed class VideoWindow : Form
         if (disposing)
         {
             _frameCache?.Dispose();
+            _crtOverlay.Dispose();
             _channelFlyout.Dispose();
             _controlFlyout.Dispose();
             _playerFlyout.Dispose();
