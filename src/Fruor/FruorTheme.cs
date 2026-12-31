@@ -65,13 +65,25 @@ internal static class FruorTheme
         Child = child,
     };
 
-    // Roda-Look's buttons in this program's colours.
-    private static readonly ResourceDictionary Buttons = new()
+    // Roda-Look in this program's colours.
+    private static readonly ResourceDictionary Look = new()
     {
-        MergedDictionaries = { new ResourceDictionary { Source = new Uri("/fruor;component/Roda-Look/Buttons.xaml", UriKind.Relative) } },
+        MergedDictionaries = { From("Buttons"), From("Inputs") },
         ["RodaBarText"] = Text, ["RodaBarLine"] = BorderLine, ["RodaBarAmber"] = Accent, ["RodaAccent"] = Accent,
         ["RodaBarRise"] = Surface, ["MenuHeaderButtonRaised"] = Freeze(255, 44, 49, 58), ["MenuHeaderButtonSunken"] = AccentBg,
+        ["SettingsTextBoxBackground"] = InputBg, ["RodaBarMuted"] = Muted, ["RodaBarHoverLine"] = Muted, ["RodaBarPanel"] = InputBg,
+        ["RodaListHover"] = Freeze(255, 44, 49, 58), ["RodaListChosen"] = AccentBg,
     };
+
+    private static ResourceDictionary From(string file) => new() { Source = new Uri($"/fruor;component/Roda-Look/{file}.xaml", UriKind.Relative) };
+
+    /// <summary>Gives a control one of Roda-Look's classes.</summary>
+    public static T As<T>(this T control, string style) where T : Control
+    {
+        control.Resources = Look;
+        control.SetResourceReference(FrameworkElement.StyleProperty, style);
+        return control;
+    }
 
     public static Button Btn(string text, Action onClick, bool accent = false) => Btn(text, onClick, accent ? "RodaButtonHot" : "RodaButton");
 
@@ -82,38 +94,14 @@ internal static class FruorTheme
 
     private static Button Btn(string text, Action onClick, string style)
     {
-        var b = new Button { Resources = Buttons, Content = text, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 6, 0) };
-        b.SetResourceReference(FrameworkElement.StyleProperty, style);
+        var b = new Button { Content = text, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 6, 0) }.As(style);
         b.Click += (_, _) => onClick();
         return b;
     }
 
-    public static TextBox Box(string initial = "", double width = double.NaN) => new()
-    {
-        Text = initial,
-        Width = width,
-        Background = InputBg,
-        Foreground = Text,
-        CaretBrush = Accent,
-        BorderBrush = BorderLine,
-        BorderThickness = new Thickness(1),
-        Padding = new Thickness(7, 4, 7, 4),
-    };
+    public static TextBox Box(string initial = "", double width = double.NaN) => new TextBox { Text = initial, Width = width }.As("RodaTextBox");
 
-    public static PasswordBox PassBox(string initial = "")
-    {
-        var pb = new PasswordBox
-        {
-            Background = InputBg,
-            Foreground = Text,
-            CaretBrush = Accent,
-            BorderBrush = BorderLine,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(7, 4, 7, 4),
-        };
-        if (!string.IsNullOrEmpty(initial)) pb.Password = initial;
-        return pb;
-    }
+    public static PasswordBox PassBox(string initial = "") => new PasswordBox { Password = initial }.As("RodaPasswordBox");
 
     public static ListBox List() => new()
     {
@@ -124,12 +112,7 @@ internal static class FruorTheme
         Padding = new Thickness(2),
     };
 
-    public static ComboBox Combo() => new()
-    {
-        Background = Surface,
-        Foreground = Brushes.Black,
-        Padding = new Thickness(6, 4, 6, 4),
-    };
+    public static ComboBox Combo() => new ComboBox { Padding = new Thickness(8, 3, 24, 3) }.As("RodaComboBox");
 
     public static TextBlock Label(string text, bool muted = false, bool bold = false, double size = 12.5) => new()
     {
