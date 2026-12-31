@@ -126,7 +126,7 @@ internal sealed class CategoryFilterDialog : Window
                 Content = r.Count > 0 ? $"{r.Name} ({r.Count})" : r.Name,
                 IsHitTestVisible = false,
                 Margin = new Thickness(2, 2, 2, 2),
-            };
+            }.As("RodaCheckBox");
             _list.Items.Add(cb);
         }
         int kept = _all.Count(c => c.Checked);
