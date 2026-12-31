@@ -40,6 +40,7 @@ internal static class FruorTheme
         w.Title = title;
         w.Width = width;
         w.Height = height;
+        w.Resources = Look;
         w.Background = Bg;
         w.Foreground = Text;
         w.FontFamily = new FontFamily("Segoe UI");
@@ -68,7 +69,7 @@ internal static class FruorTheme
     // Roda-Look in this program's colours.
     private static readonly ResourceDictionary Look = new()
     {
-        MergedDictionaries = { From("Buttons"), From("Inputs") },
+        MergedDictionaries = { From("Buttons"), From("Inputs"), From("ScrollBar") },
         ["RodaBarText"] = Text, ["RodaBarLine"] = BorderLine, ["RodaBarAmber"] = Accent, ["RodaAccent"] = Accent,
         ["RodaBarRise"] = Surface, ["MenuHeaderButtonRaised"] = Freeze(255, 44, 49, 58), ["MenuHeaderButtonSunken"] = AccentBg,
         ["SettingsTextBoxBackground"] = InputBg, ["RodaBarMuted"] = Muted, ["RodaBarHoverLine"] = Muted, ["RodaBarPanel"] = InputBg,
