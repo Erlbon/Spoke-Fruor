@@ -40,9 +40,9 @@ internal sealed class LibraryDialog : Window
         // Row 1: Primary tabs + external tools (Open file, M3U, Xtream, Servers, Web channel, Modland)
         var topStack = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
         var tabRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
-        _tabFavs = FruorTheme.Btn("★ Favourites", () => SwitchTab(0));
-        _tabLive = FruorTheme.Btn("Live TV", () => SwitchTab(1), accent: true);
-        _tabMovies = FruorTheme.Btn("Movies (VOD)", () => SwitchTab(2));
+        _tabFavs = FruorTheme.Tab("★ Favourites", () => SwitchTab(0));
+        _tabLive = FruorTheme.Tab("Live TV", () => SwitchTab(1));
+        _tabMovies = FruorTheme.Tab("Movies (VOD)", () => SwitchTab(2));
         tabRow.Children.Add(_tabFavs);
         tabRow.Children.Add(_tabLive);
         tabRow.Children.Add(_tabMovies);
@@ -116,6 +116,7 @@ internal sealed class LibraryDialog : Window
 
         if (_session.ViewingFavourites) _activeTab = 0;
         else if (FruorStore.TryParseXtreamSource(_session.Memory.Channels, out bool isVod, out _) && isVod) _activeTab = 2;
+        MarkTab();
 
         RebuildSources();
         RefreshList();
@@ -127,12 +128,17 @@ internal sealed class LibraryDialog : Window
         RefreshList();
     });
 
+    private void MarkTab()
+    {
+        FruorTheme.Choose(_tabFavs, _activeTab == 0);
+        FruorTheme.Choose(_tabLive, _activeTab == 1);
+        FruorTheme.Choose(_tabMovies, _activeTab == 2);
+    }
+
     private void SwitchTab(int tab)
     {
         _activeTab = tab;
-        _tabFavs.Background = tab == 0 ? FruorTheme.AccentBg : FruorTheme.Surface;
-        _tabLive.Background = tab == 1 ? FruorTheme.AccentBg : FruorTheme.Surface;
-        _tabMovies.Background = tab == 2 ? FruorTheme.AccentBg : FruorTheme.Surface;
+        MarkTab();
         RebuildSources();
         if (tab == 0)
             _ = LoadAndShowAsync(FruorStore.FavouritesSource);
