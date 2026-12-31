@@ -65,19 +65,25 @@ internal static class FruorTheme
         Child = child,
     };
 
-    public static Button Btn(string text, Action onClick, bool accent = false)
+    // Roda-Look's buttons in this program's colours.
+    private static readonly ResourceDictionary Buttons = new()
     {
-        var b = new Button
-        {
-            Content = text,
-            Padding = new Thickness(12, 5, 12, 5),
-            Margin = new Thickness(0, 0, 6, 0),
-            Background = accent ? AccentBg : Surface,
-            Foreground = accent ? Brushes.White : Text,
-            BorderBrush = accent ? Accent : BorderLine,
-            BorderThickness = new Thickness(1),
-            Cursor = System.Windows.Input.Cursors.Hand,
-        };
+        MergedDictionaries = { new ResourceDictionary { Source = new Uri("/fruor;component/Roda-Look/Buttons.xaml", UriKind.Relative) } },
+        ["RodaBarText"] = Text, ["RodaBarLine"] = BorderLine, ["RodaBarAmber"] = Accent, ["RodaAccent"] = Accent,
+        ["RodaBarRise"] = Surface, ["MenuHeaderButtonRaised"] = Freeze(255, 44, 49, 58), ["MenuHeaderButtonSunken"] = AccentBg,
+    };
+
+    public static Button Btn(string text, Action onClick, bool accent = false) => Btn(text, onClick, accent ? "RodaButtonHot" : "RodaButton");
+
+    /// <summary>One of a set of views; <see cref="Choose"/> marks the one shown.</summary>
+    public static Button Tab(string text, Action onClick) => Btn(text, onClick, "RodaSegment");
+
+    public static void Choose(Button tab, bool chosen) => tab.Tag = chosen ? "sel" : null;
+
+    private static Button Btn(string text, Action onClick, string style)
+    {
+        var b = new Button { Resources = Buttons, Content = text, Padding = new Thickness(12, 5, 12, 5), Margin = new Thickness(0, 0, 6, 0) };
+        b.SetResourceReference(FrameworkElement.StyleProperty, style);
         b.Click += (_, _) => onClick();
         return b;
     }
