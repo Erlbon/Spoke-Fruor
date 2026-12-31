@@ -1,5 +1,6 @@
-// Retro 5x7 round-dot raster display rendered through the walnut TV cabinet's perforated speaker grille.
-using System.Drawing.Drawing2D;
+// Retro 5x7 round-dot raster display rendered in WPF over the TV's dark glass or brushed silver channel flyout.
+using System.Windows;
+using System.Windows.Media;
 
 namespace Fruor;
 
@@ -61,74 +62,58 @@ internal static class DotMatrix
     public const int VisibleRows = 8;
     public const int CharsPerRow = 22;
 
-    /// <summary>Draws a round-dot raster channel listing: either glowing phosphor LED dots over smoked dark glass,
-    /// or matte black perforation dots over brushed silver. Supports dynamic row counts for tall vertical flyouts.</summary>
-    public static void Draw(Graphics g, RectangleF area, IReadOnlyList<string> channels, int activeIndex,
+    private static SolidColorBrush B(byte a, byte r, byte g, byte b)
+    {
+        var br = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        br.Freeze();
+        return br;
+    }
+
+    public static void Draw(DrawingContext dc, Rect area, IReadOnlyList<string> channels, int activeIndex,
         int scrollTop, int hoveredRow, bool emphasized, bool glowing, int visibleRows = VisibleRows, bool drawBackdrop = true)
     {
         if (channels.Count == 0 || area.Width < 30 || area.Height < 50) return;
-
-        g.SmoothingMode = SmoothingMode.AntiAlias;
 
         if (drawBackdrop)
         {
             if (glowing)
             {
-                int backAlpha = emphasized ? 198 : 162;
-                using var back = new SolidBrush(Color.FromArgb(backAlpha, 10, 14, 18));
-                using var rim = new Pen(Color.FromArgb(emphasized ? 140 : 80, 92, 180, 210), 1f);
-                g.FillRectangle(back, area);
-                g.DrawRectangle(rim, area.X, area.Y, area.Width, area.Height);
+                var rim = new Pen(B((byte)(emphasized ? 140 : 80), 92, 180, 210), 1.0);
+                rim.Freeze();
+                dc.DrawRectangle(B((byte)(emphasized ? 198 : 162), 10, 14, 18), rim, area);
             }
             else
             {
-                int washAlpha = emphasized ? 225 : 190;
-                using var wash = new SolidBrush(Color.FromArgb(washAlpha, 222, 221, 216));
-                g.FillRectangle(wash, area);
+                dc.DrawRectangle(B((byte)(emphasized ? 225 : 190), 222, 221, 216), null, area);
             }
         }
 
-        // Virtual dot matrix: 132 cols (22 chars * 6) x (20 + visibleRows * 9) rows
         const int cols = CharsPerRow * 6;
         int totalRows = 20 + visibleRows * 9;
-        float padX = area.Width * 0.032f;
-        float padY = area.Height * 0.025f;
-        float pitchX = (area.Width - padX * 2) / cols;
-        float pitchY = (area.Height - padY * 2) / totalRows;
-        float pitch = Math.Min(pitchX, pitchY);
-        float originX = area.X + (area.Width - pitch * cols) / 2f;
-        float originY = area.Y + (area.Height - pitch * totalRows) / 2f;
-        float dotR = Math.Max(0.70f, pitch * (glowing ? 0.38f : 0.41f));
-        float glowR = dotR * 1.95f;
+        double padX = area.Width * 0.032;
+        double padY = area.Height * 0.025;
+        double pitch = Math.Min((area.Width - padX * 2) / cols, (area.Height - padY * 2) / totalRows);
+        double originX = area.X + (area.Width - pitch * cols) / 2.0;
+        double originY = area.Y + (area.Height - pitch * totalRows) / 2.0;
+        double dotR = Math.Max(0.70, pitch * (glowing ? 0.38 : 0.41));
+        double glowR = dotR * 1.95;
 
-        using var dimDot = new SolidBrush(Color.FromArgb(46, 36, 62, 74));
-        using var headerCore = new SolidBrush(glowing
-            ? Color.FromArgb(emphasized ? 230 : 185, 98, 224, 248)
-            : Color.FromArgb(235, 26, 28, 30));
-        using var headerGlow = new SolidBrush(Color.FromArgb(emphasized ? 55 : 34, 60, 200, 240));
-        using var dividerCore = new SolidBrush(glowing
-            ? Color.FromArgb(emphasized ? 200 : 165, 98, 224, 248)
-            : Color.FromArgb(200, 58, 61, 64));
-        using var activeCore = new SolidBrush(glowing
-            ? Color.FromArgb(255, 255, 196, 84)
-            : Color.FromArgb(245, 184, 29, 24));
-        using var activeGlow = new SolidBrush(Color.FromArgb(88, 255, 140, 28));
-        using var hoverCore = new SolidBrush(glowing
-            ? Color.FromArgb(255, 226, 252, 255)
-            : Color.FromArgb(255, 5, 6, 7));
-        using var hoverGlow = new SolidBrush(Color.FromArgb(75, 110, 232, 255));
-        using var normalCore = new SolidBrush(glowing
-            ? Color.FromArgb(emphasized ? 218 : 175, 86, 214, 242)
-            : Color.FromArgb(235, 24, 26, 28));
-        using var normalGlow = new SolidBrush(Color.FromArgb(emphasized ? 48 : 30, 45, 185, 225));
+        Brush dimDot = B(46, 36, 62, 74);
+        Brush headerCore = glowing ? B((byte)(emphasized ? 230 : 185), 98, 224, 248) : B(235, 26, 28, 30);
+        Brush headerGlow = B((byte)(emphasized ? 55 : 34), 60, 200, 240);
+        Brush dividerCore = glowing ? B((byte)(emphasized ? 200 : 165), 98, 224, 248) : B(200, 58, 61, 64);
+        Brush activeCore = glowing ? B(255, 255, 196, 84) : B(245, 184, 29, 24);
+        Brush activeGlow = B(88, 255, 140, 28);
+        Brush hoverCore = glowing ? B(255, 226, 252, 255) : B(255, 5, 6, 7);
+        Brush hoverGlow = B(75, 110, 232, 255);
+        Brush normalCore = glowing ? B((byte)(emphasized ? 218 : 175), 86, 214, 242) : B(235, 24, 26, 28);
+        Brush normalGlow = B((byte)(emphasized ? 48 : 30), 45, 185, 225);
 
         void PlotDot(int col, int row, Brush core, Brush? glow)
         {
-            float cx = originX + (col + 0.5f) * pitch;
-            float cy = originY + (row + 0.5f) * pitch;
-            if (glowing && glow != null)
-                g.FillEllipse(glow, cx - glowR, cy - glowR, glowR * 2, glowR * 2);
-            g.FillEllipse(core, cx - dotR, cy - dotR, dotR * 2, dotR * 2);
+            var pt = new Point(originX + (col + 0.5) * pitch, originY + (row + 0.5) * pitch);
+            if (glowing && glow != null) dc.DrawEllipse(glow, null, pt, glowR, glowR);
+            dc.DrawEllipse(core, null, pt, dotR, dotR);
         }
 
         void DrawText(string text, int startRow, Brush core, Brush? glow)
@@ -151,21 +136,19 @@ internal static class DotMatrix
 
         if (glowing)
         {
+            double dimR = dotR * 0.7;
             for (int r = 0; r < totalRows; r += 2)
                 for (int c = 0; c < cols; c += 2)
-                    g.FillEllipse(dimDot, originX + (c + 0.5f) * pitch - dotR * 0.7f, originY + (r + 0.5f) * pitch - dotR * 0.7f, dotR * 1.4f, dotR * 1.4f);
+                    dc.DrawEllipse(dimDot, null, new Point(originX + (c + 0.5) * pitch, originY + (r + 0.5) * pitch), dimR, dimR);
         }
 
-        // Header line: CH 01/88
         string hdr = $"CH {Math.Clamp(activeIndex + 1, 1, channels.Count):00}/{channels.Count:00}";
         if (hdr.Length > CharsPerRow) hdr = $"{activeIndex + 1}/{channels.Count}";
         DrawText(hdr, 1, headerCore, headerGlow);
 
-        // Dotted separator line
         for (int c = 0; c < cols; c += 2)
             PlotDot(c, 10, dividerCore, headerGlow);
 
-        // Scrollable channel rows
         int shown = Math.Min(visibleRows, channels.Count - scrollTop);
         for (int row = 0; row < shown; row++)
         {
@@ -176,14 +159,12 @@ internal static class DotMatrix
 
             if (isHover)
             {
-                float y0 = originY + (dotRow - 1) * pitch;
-                using var hi = new SolidBrush(glowing ? Color.FromArgb(46, 110, 232, 255) : Color.FromArgb(30, 20, 24, 28));
-                g.FillRectangle(hi, area.X + 2, y0, area.Width - 4, 9 * pitch);
+                double y0 = originY + (dotRow - 1) * pitch;
+                dc.DrawRectangle(glowing ? B(46, 110, 232, 255) : B(30, 20, 24, 28), null,
+                    new Rect(area.X + 2, y0, Math.Max(0, area.Width - 4), 9 * pitch));
             }
 
-            string prefix = isActive ? ">" : " ";
-            string num = (idx + 1).ToString("00");
-            string line = $"{prefix}{num} {channels[idx]}";
+            string line = $"{(isActive ? ">" : " ")}{idx + 1:00} {channels[idx]}";
             DrawText(line, dotRow, isActive ? activeCore : isHover ? hoverCore : normalCore,
                 isActive ? activeGlow : isHover ? hoverGlow : normalGlow);
         }
@@ -194,15 +175,14 @@ internal static class DotMatrix
         if (scrollTop + visibleRows < channels.Count) DrawText(new string(' ', midPad + 2) + "v", footerRow, headerCore, headerGlow);
     }
 
-    /// <summary>Maps a client Y position inside the matrix area to a visible channel row (0..visibleRows-1), or -1.</summary>
-    public static int HitRow(RectangleF area, float y, int shownCount, int visibleRows = VisibleRows)
+    public static int HitRow(Rect area, double y, int shownCount, int visibleRows = VisibleRows)
     {
         if (shownCount <= 0 || area.Height <= 0) return -1;
         const int cols = CharsPerRow * 6;
         int totalRows = 20 + visibleRows * 9;
-        float padX = area.Width * 0.032f, padY = area.Height * 0.025f;
-        float pitch = Math.Min((area.Width - padX * 2) / cols, (area.Height - padY * 2) / totalRows);
-        float originY = area.Y + (area.Height - pitch * totalRows) / 2f;
+        double padX = area.Width * 0.032, padY = area.Height * 0.025;
+        double pitch = Math.Min((area.Width - padX * 2) / cols, (area.Height - padY * 2) / totalRows);
+        double originY = area.Y + (area.Height - pitch * totalRows) / 2.0;
         int dotRow = (int)Math.Floor((y - originY) / pitch);
         if (dotRow < 12 || dotRow >= 13 + shownCount * 9) return -1;
         int row = (dotRow - 13) / 9;

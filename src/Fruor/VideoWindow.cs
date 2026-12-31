@@ -1,16 +1,21 @@
-// Where a film's picture is drawn: a sleek full-frame 1968 walnut-and-chrome Roda TV cabinet where the curved CRT
-// expands to the limits of the outer chrome frame (~75% pure video area, zero wasted desktop space). The round-dot
-// raster channel list ('<' right tab) and 4 vertical picture/volume sliders ('CONTROLS' bottom-left tab) float cleanly
-// over libVLC as owned black/translucent flyouts, with a direct 'SUB' toggle in the bottom-right corner.
-// Assets/tv-front.jpg is preserved intact (and 9-sliced for the authentic walnut & outer chrome border).
-using System.Drawing.Drawing2D;
+// Pure WPF 1968 walnut-and-chrome Roda TV cabinet hosting libVLC via VlcHwndHost (~75% pure video area, Per-Monitor V2 DPI).
+// The round-dot raster channel list ('<' right tab), 5 vertical picture/volume/glass sliders, full-width player controls bar,
+// CRT warm-up animation, scanlines, and Whisper live captions float cleanly as owned transparent WPF windows over libVLC.
+using System.ComponentModel;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 
 namespace Fruor;
 
-/// <summary>Hidden while only sound plays; it never takes the keyboard when it shows.</summary>
-internal sealed class VideoWindow : Form
+internal sealed class VideoWindow : Window
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaCaptionColor = 35;
@@ -25,11 +30,10 @@ internal sealed class VideoWindow : Form
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
 
-    // Frame margins: real walnut wood + outer chrome border + slim dark CRT rim (CRT fills ~88% W x ~84% H).
-    private const int WoodPad = 14;
-    private const int ChromePad = 5;
-    private const int RimTop = 10, RimLeft = 14, RimRight = 22, RimBottom = 28;
-    private const float ScreenCornerFrac = 0.036f;
+    private const double WoodPad = 14;
+    private const double ChromePad = 5;
+    private const double RimTop = 10, RimLeft = 14, RimRight = 22, RimBottom = 28;
+    private const double ScreenCornerFrac = 0.036;
 
     private enum BezelHit { None, ChannelTab, ControlsTab, LibraryTab, PlayerTab, SubToggle }
 
@@ -45,22 +49,22 @@ internal sealed class VideoWindow : Form
     [DllImport("user32.dll")]
     private static extern bool UnregisterHotKey(nint hWnd, int id);
 
-    private static readonly Bitmap? FrontPlate = LoadPlate();
+    private static readonly BitmapImage? FrontPlate = LoadPlate();
+    private static readonly CroppedBitmap[]? PlateSlices = SlicePlate(FrontPlate);
 
     private readonly bool _standalone;
-    private readonly Panel _picture = new() { BackColor = Color.Black };
-    private readonly CrtStagePanel _stage = new() { Visible = false };
+    private readonly Grid _root = new();
+    private readonly CabinetCanvas _cabinet;
+    private readonly VlcHwndHost _picture = new();
+    private readonly CrtStagePanel _stage = new() { Visibility = Visibility.Collapsed };
     private readonly ChannelFlyout _channelFlyout;
     private readonly ControlFlyout _controlFlyout;
     private readonly PlayerFlyout _playerFlyout;
     private readonly CrtWarmupOverlay _crtOverlay;
     private readonly ScanlinesOverlay _scanlinesOverlay;
     private readonly CaptionOverlay _captionOverlay;
-    private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
-    private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
+    private readonly DispatcherTimer _osdTimer = new() { Interval = TimeSpan.FromMilliseconds(1800) };
 
-    private Bitmap? _frameCache;
-    private Size _cacheSize;
     private volatile string? _cropRatio = "16:10";
     private bool _fillScreen = true;
     private bool _fullscreen;
@@ -73,19 +77,24 @@ internal sealed class VideoWindow : Form
     private bool _crtSoundsEnabled = true;
     private bool _hotkeysRegistered;
     private bool _powerOffFinished;
-    private FormBorderStyle _savedBorder;
-    private Rectangle _savedBounds;
-    private FormWindowState _savedState;
+    private bool _shuttingDown;
+    private bool _shownOnce;
+    private WindowStyle _savedStyle;
+    private ResizeMode _savedResize;
+    private WindowState _savedState;
+    private Rect _savedBounds;
     private BezelHit _hover = BezelHit.None;
     private IReadOnlyList<string> _channels = Array.Empty<string>();
     private string? _osdText;
     private bool _osdRight;
+    private nint _hwnd;
 
-    private readonly ToolStripMenuItem _fillItem = new("Fill CRT (crop bars)") { Checked = true };
-    private readonly ToolStripMenuItem _fullItem = new("Fullscreen (F / double-click)");
-    private readonly ToolStripMenuItem _glowGrilleItem = new("Glowing raster dots (G)") { Checked = true };
-    private readonly ToolStripMenuItem _scanlinesItem = new("CRT scanlines (S)");
-    private readonly ToolStripMenuItem _crtSoundsItem = new("CRT power sounds") { Checked = true };
+    private readonly MenuItem _fillItem = new() { Header = "Fill CRT (crop bars)", IsCheckable = true, IsChecked = true };
+    private readonly MenuItem _fullItem = new() { Header = "Fullscreen (F / double-click)", IsCheckable = true };
+    private readonly MenuItem _glowGrilleItem = new() { Header = "Glowing raster dots (G)", IsCheckable = true, IsChecked = true };
+    private readonly MenuItem _scanlinesItem = new() { Header = "CRT scanlines (S)", IsCheckable = true };
+    private readonly MenuItem _crtSoundsItem = new() { Header = "CRT power sounds", IsCheckable = true, IsChecked = true };
+    private readonly ContextMenu _menu;
 
     public new event Action? Closed;
     public event Action? PlayPauseRequested;
@@ -108,38 +117,35 @@ internal sealed class VideoWindow : Form
     public event Action<bool>? CrtSoundsChanged;
     public event Action<int, bool, bool, bool>? TvPrefsChanged;
 
-    /// <summary>The window libVLC draws into.</summary>
-    public nint Picture => _picture.Handle;
-
-    /// <summary>Current W:H aspect ratio of the curved CRT opening (or null when letterbox fit is chosen).</summary>
+    public nint Picture => EnsurePictureHandle();
     public string? CropRatio => _cropRatio;
 
     public VideoWindow(bool standalone = false)
     {
         _standalone = standalone;
-        Text = standalone ? "Spoke-Fruor" : "Roda deck";
-        ClientSize = new Size(1060, 650);   // compact widescreen walnut TV (~75% pure video area)
-        MinimumSize = new Size(520, 330);
-        StartPosition = FormStartPosition.CenterScreen;
-        ShowIcon = false;
-        DoubleBuffered = true;
-        ResizeRedraw = true;
-        KeyPreview = true;
-        BackColor = Color.FromArgb(46, 30, 19);
+        Title = standalone ? "Spoke-Fruor" : "Roda deck";
+        Width = 1076;
+        Height = 688;
+        MinWidth = 536;
+        MinHeight = 368;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        ShowActivated = standalone;
+        Background = FlyoutChrome.B(255, 46, 30, 19);
 
-        _channelFlyout = new ChannelFlyout(this);
+        // Overlays start unowned and bind Owner = this lazily once the window is shown visibly
+        _channelFlyout = new ChannelFlyout(null!);
         _channelFlyout.TuneRequested += idx => TuneChannelRequested?.Invoke(idx);
         _channelFlyout.FavModeRequested += () => FavModeRequested?.Invoke();
         _channelFlyout.FavToggleRequested += () => FavToggleRequested?.Invoke();
         _channelFlyout.GuideModeChanged += PositionFlyouts;
 
-        _controlFlyout = new ControlFlyout(this);
+        _controlFlyout = new ControlFlyout(null!);
         _controlFlyout.PictureChanged += (b, c, s) => PictureChanged?.Invoke(b, c, s);
         _controlFlyout.VolumeChanged += v => VolumeChanged?.Invoke(v);
         _controlFlyout.MuteToggled += () => MuteRequested?.Invoke();
         _controlFlyout.GlassChanged += (alpha, pct) => { SetGlassAlpha(alpha); EmitTvPrefs(pct); };
 
-        _playerFlyout = new PlayerFlyout(this);
+        _playerFlyout = new PlayerFlyout(null!);
         _playerFlyout.PlayPauseRequested += () => PlayPauseRequested?.Invoke();
         _playerFlyout.StopRequested += () => StopRequested?.Invoke();
         _playerFlyout.PreviousRequested += () => StepChannelRequested?.Invoke(-1);
@@ -149,217 +155,297 @@ internal sealed class VideoWindow : Form
         _playerFlyout.FillToggled += ToggleCrop;
         _playerFlyout.FullscreenRequested += ToggleFullscreen;
 
-        _crtOverlay = new CrtWarmupOverlay(this);
-        _scanlinesOverlay = new ScanlinesOverlay(this);
-        _captionOverlay = new CaptionOverlay(this);
+        _crtOverlay = new CrtWarmupOverlay(null!);
+        _scanlinesOverlay = new ScanlinesOverlay(null!);
+        _captionOverlay = new CaptionOverlay(null!);
 
-        var menu = new ContextMenuStrip();
+        _menu = BuildContextMenu();
+        _cabinet = new CabinetCanvas(RenderCabinetOverlay);
+        _cabinet.ContextMenu = _menu;
+        _stage.ContextMenu = _menu;
+
+        _picture.HorizontalAlignment = HorizontalAlignment.Left;
+        _picture.VerticalAlignment = VerticalAlignment.Top;
+        _picture.DoubleClicked += ToggleFullscreen;
+        _picture.RightClicked += OpenContextMenu;
+
+        _stage.HorizontalAlignment = HorizontalAlignment.Left;
+        _stage.VerticalAlignment = VerticalAlignment.Top;
+        _stage.ChannelMuteClicked += ch => TrackerActionRequested?.Invoke("mute", ch);
+        _stage.ChannelSoloClicked += ch => TrackerActionRequested?.Invoke("solo", ch);
+        _stage.AmigaFilterClicked += () => TrackerActionRequested?.Invoke("amiga", 0);
+
+        _root.Children.Add(_cabinet);
+        _root.Children.Add(_picture);
+        _root.Children.Add(_stage);
+        Content = _root;
+
+        _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); _osdText = null; _cabinet.InvalidateVisual(); };
+
+        SourceInitialized += OnSourceInitialized;
+        LocationChanged += (_, _) => PositionFlyouts();
+        SizeChanged += (_, _) => LayoutCrt();
+        StateChanged += (_, _) => PositionFlyouts();
+        ContentRendered += (_, _) =>
+        {
+            if (!_shownOnce)
+            {
+                _shownOnce = true;
+                if (_standalone && IsVisible && Opacity > 0.5) TriggerPowerOn();
+            }
+        };
+    }
+
+    private ContextMenu BuildContextMenu()
+    {
+        var menu = new ContextMenu();
         _fullItem.Click += (_, _) => ToggleFullscreen();
         _fillItem.Click += (_, _) => ToggleCrop();
         _glowGrilleItem.Click += (_, _) => ToggleGrilleStyle();
         _scanlinesItem.Click += (_, _) => ToggleScanlines();
         _crtSoundsItem.Click += (_, _) =>
         {
-            _crtSoundsEnabled = !_crtSoundsEnabled;
-            _crtSoundsItem.Checked = _crtSoundsEnabled;
+            _crtSoundsEnabled = _crtSoundsItem.IsChecked;
             CrtSoundsChanged?.Invoke(_crtSoundsEnabled);
             ShowOsd(_crtSoundsEnabled ? "CRT SOUNDS ON" : "CRT SOUNDS OFF");
         };
-        var sleepMenu = new ToolStripMenuItem("Sleep timer");
+
+        var sleepMenu = new MenuItem { Header = "Sleep timer" };
         foreach (int mins in new[] { 0, 15, 30, 60, 90 })
         {
-            var mi = new ToolStripMenuItem(mins == 0 ? "Off" : $"{mins} min");
+            var mi = new MenuItem { Header = mins == 0 ? "Off" : $"{mins} min" };
             mi.Click += (_, _) => SleepTimerRequested?.Invoke(mins);
-            sleepMenu.DropDownItems.Add(mi);
+            sleepMenu.Items.Add(mi);
         }
-        var chItem = new ToolStripMenuItem("Channels flyout");
-        chItem.Click += (_, _) => ToggleChannelFlyout();
-        var guideItem = new ToolStripMenuItem("TV Guide (E)");
-        guideItem.Click += (_, _) => ToggleGuideMode();
-        var ctlItem = new ToolStripMenuItem("Controls flyout");
-        ctlItem.Click += (_, _) => ToggleControlFlyout();
-        var plyItem = new ToolStripMenuItem("Player flyout");
-        plyItem.Click += (_, _) => TogglePlayerFlyout();
-        var subItem = new ToolStripMenuItem("Cycle subtitles");
-        subItem.Click += (_, _) => SubtitlesRequested?.Invoke();
-        ToolStripMenuItem? aiMenu = null;
-        if (!_standalone)
-        {
-            aiMenu = new ToolStripMenuItem("AI Captions (Whisper)");
-            var aiNo = new ToolStripMenuItem("Live captions — Norwegian (W)");
-            aiNo.Click += (_, _) => AiCaptionsRequested?.Invoke("no");
-            var aiEn = new ToolStripMenuItem("Live captions — English");
-            aiEn.Click += (_, _) => AiCaptionsRequested?.Invoke("en");
-            var aiTr = new ToolStripMenuItem("Live captions — Translate to English");
-            aiTr.Click += (_, _) => AiCaptionsRequested?.Invoke("translate");
-            var aiOff = new ToolStripMenuItem("Live captions — Off");
-            aiOff.Click += (_, _) => AiCaptionsRequested?.Invoke("off");
-            var srtNo = new ToolStripMenuItem("Generate .srt file — Norwegian");
-            srtNo.Click += (_, _) => GenerateSrtRequested?.Invoke("no");
-            var srtEn = new ToolStripMenuItem("Generate .srt file — English");
-            srtEn.Click += (_, _) => GenerateSrtRequested?.Invoke("en");
-            var srtTr = new ToolStripMenuItem("Generate .srt file — Translate to English");
-            srtTr.Click += (_, _) => GenerateSrtRequested?.Invoke("translate");
-            aiMenu.DropDownItems.AddRange([aiNo, aiEn, aiTr, aiOff, new ToolStripSeparator(), srtNo, srtEn, srtTr]);
-        }
-        var resetPic = new ToolStripMenuItem("Reset picture");
-        resetPic.Click += (_, _) => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); };
-        var closeItem = new ToolStripMenuItem(_standalone ? "Exit" : "Close TV");
-        closeItem.Click += (_, _) => Close();
+
         if (_standalone)
         {
-            var libItem = new ToolStripMenuItem("Open library... (O)");
+            var libItem = new MenuItem { Header = "Open library... (O)" };
             libItem.Click += (_, _) => LibraryRequested?.Invoke();
             menu.Items.Add(libItem);
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(new Separator());
         }
-        menu.Items.AddRange([_fullItem, _fillItem, _scanlinesItem, _glowGrilleItem, _crtSoundsItem, sleepMenu, new ToolStripSeparator(), chItem, guideItem, ctlItem, plyItem, subItem]);
-        if (aiMenu != null) menu.Items.Add(aiMenu);
-        menu.Items.AddRange([resetPic, new ToolStripSeparator(), closeItem]);
 
-        ContextMenuStrip = menu;
-        _picture.ContextMenuStrip = menu;
-        _stage.ContextMenuStrip = menu;
-        _stage.ChannelMuteClicked += ch => TrackerActionRequested?.Invoke("mute", ch);
-        _stage.ChannelSoloClicked += ch => TrackerActionRequested?.Invoke("solo", ch);
-        _stage.AmigaFilterClicked += () => TrackerActionRequested?.Invoke("amiga", 0);
-        DoubleClick += (_, _) => { if (HitBezel(PointToClient(Cursor.Position)) == BezelHit.None) ToggleFullscreen(); };
-        _picture.DoubleClick += (_, _) => ToggleFullscreen();
-        _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); _osdText = null; Invalidate(); };
-        Controls.Add(_picture);
-        Controls.Add(_stage);
+        menu.Items.Add(_fullItem);
+        menu.Items.Add(_fillItem);
+        menu.Items.Add(_scanlinesItem);
+        menu.Items.Add(_glowGrilleItem);
+        menu.Items.Add(_crtSoundsItem);
+        menu.Items.Add(sleepMenu);
+        menu.Items.Add(new Separator());
+
+        void AddItem(string header, Action click)
+        {
+            var mi = new MenuItem { Header = header };
+            mi.Click += (_, _) => click();
+            menu.Items.Add(mi);
+        }
+
+        AddItem("Channels flyout", ToggleChannelFlyout);
+        AddItem("TV Guide (E)", ToggleGuideMode);
+        AddItem("Controls flyout", ToggleControlFlyout);
+        AddItem("Player flyout", TogglePlayerFlyout);
+        AddItem("Cycle subtitles", () => SubtitlesRequested?.Invoke());
+
+        if (!_standalone)
+        {
+            var aiMenu = new MenuItem { Header = "AI Captions (Whisper)" };
+            void AddAi(string header, Action click)
+            {
+                var mi = new MenuItem { Header = header };
+                mi.Click += (_, _) => click();
+                aiMenu.Items.Add(mi);
+            }
+            AddAi("Live captions — Norwegian (W)", () => AiCaptionsRequested?.Invoke("no"));
+            AddAi("Live captions — English", () => AiCaptionsRequested?.Invoke("en"));
+            AddAi("Live captions — Translate to English", () => AiCaptionsRequested?.Invoke("translate"));
+            AddAi("Live captions — Off", () => AiCaptionsRequested?.Invoke("off"));
+            aiMenu.Items.Add(new Separator());
+            AddAi("Generate .srt file — Norwegian", () => GenerateSrtRequested?.Invoke("no"));
+            AddAi("Generate .srt file — English", () => GenerateSrtRequested?.Invoke("en"));
+            AddAi("Generate .srt file — Translate to English", () => GenerateSrtRequested?.Invoke("translate"));
+            menu.Items.Add(aiMenu);
+        }
+
+        AddItem("Reset picture", () => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); });
+        menu.Items.Add(new Separator());
+        AddItem(_standalone ? "Exit" : "Close TV", Close);
+        return menu;
     }
 
-    protected override bool ShowWithoutActivation => !_standalone;
-
-    protected override void OnHandleCreated(EventArgs e)
+    private void OpenContextMenu()
     {
-        base.OnHandleCreated(e);
+        _menu.PlacementTarget = this;
+        _menu.IsOpen = true;
+    }
+
+    private nint EnsurePictureHandle()
+    {
+        if (_picture.VideoHandle != 0) return _picture.VideoHandle;
+        bool prevTaskbar = ShowInTaskbar;
+        double prevOpacity = Opacity;
+        ShowInTaskbar = false;
+        Opacity = 0;
+        Show();
+        UpdateLayout();
+        Hide();
+        Opacity = prevOpacity;
+        ShowInTaskbar = prevTaskbar;
+        _shownOnce = false;
+        return _picture.VideoHandle;
+    }
+
+    private void EnsureOwned(Window child)
+    {
+        if (child.Owner == null && IsVisible)
+            child.Owner = this;
+    }
+
+    private void ShowOverlay(Window child)
+    {
+        EnsureOwned(child);
+        if (!child.IsVisible) child.Show();
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
         int dark = 1;
         int captionColor = 0x001B293C;   // warm dark walnut (#3C291B)
         int textColor = 0x00D4DCE6;      // warm soft cream (#E6DCD4)
-        _ = DwmSetWindowAttribute(Handle, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
-        _ = DwmSetWindowAttribute(Handle, DwmwaCaptionColor, ref captionColor, sizeof(int));
-        _ = DwmSetWindowAttribute(Handle, DwmwaTextColor, ref textColor, sizeof(int));
+        _ = DwmSetWindowAttribute(_hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+        _ = DwmSetWindowAttribute(_hwnd, DwmwaCaptionColor, ref captionColor, sizeof(int));
+        _ = DwmSetWindowAttribute(_hwnd, DwmwaTextColor, ref textColor, sizeof(int));
+
+        var src = HwndSource.FromHwnd(_hwnd);
+        src?.AddHook(WndProc);
+
         if (_standalone && !_hotkeysRegistered)
         {
             _hotkeysRegistered = true;
-            _ = RegisterHotKey(Handle, HkPlayPause, 0, VkMediaPlayPause);
-            _ = RegisterHotKey(Handle, HkNext, 0, VkMediaNext);
-            _ = RegisterHotKey(Handle, HkPrev, 0, VkMediaPrev);
-            _ = RegisterHotKey(Handle, HkStop, 0, VkMediaStop);
+            _ = RegisterHotKey(_hwnd, HkPlayPause, 0, VkMediaPlayPause);
+            _ = RegisterHotKey(_hwnd, HkNext, 0, VkMediaNext);
+            _ = RegisterHotKey(_hwnd, HkPrev, 0, VkMediaPrev);
+            _ = RegisterHotKey(_hwnd, HkStop, 0, VkMediaStop);
         }
+        LayoutCrt();
     }
 
-    protected override void WndProc(ref Message m)
+    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if (m.Msg == WmHotkey)
+        if (msg == WmHotkey)
         {
-            int id = (int)m.WParam;
+            int id = (int)wParam;
             if (id == HkPlayPause) PlayPauseRequested?.Invoke();
             else if (id == HkNext) StepChannelRequested?.Invoke(1);
             else if (id == HkPrev) StepChannelRequested?.Invoke(-1);
             else if (id == HkStop) StopRequested?.Invoke();
-            return;
+            handled = true;
+            return 1;
         }
-        if (m.Msg == WmAppCommand)
+        if (msg == WmAppCommand)
         {
-            int cmd = ((int)m.LParam >> 16) & 0xFFF;
-            if (cmd == 14) { PlayPauseRequested?.Invoke(); m.Result = 1; return; }      // APPCOMMAND_MEDIA_PLAY_PAUSE
-            if (cmd == 11) { StepChannelRequested?.Invoke(1); m.Result = 1; return; }   // APPCOMMAND_MEDIA_NEXTTRACK
-            if (cmd == 12) { StepChannelRequested?.Invoke(-1); m.Result = 1; return; }  // APPCOMMAND_MEDIA_PREVIOUSTRACK
-            if (cmd == 13) { StopRequested?.Invoke(); m.Result = 1; return; }           // APPCOMMAND_MEDIA_STOP
+            int cmd = ((int)lParam >> 16) & 0xFFF;
+            if (cmd == 14) { PlayPauseRequested?.Invoke(); handled = true; return 1; }
+            if (cmd == 11) { StepChannelRequested?.Invoke(1); handled = true; return 1; }
+            if (cmd == 12) { StepChannelRequested?.Invoke(-1); handled = true; return 1; }
+            if (cmd == 13) { StopRequested?.Invoke(); handled = true; return 1; }
         }
-        base.WndProc(ref m);
+        return 0;
     }
 
-    public void ShowPicture(bool wanted, bool raise) => BeginInvoke(() =>
+    public void ShowPicture(bool wanted, bool raise) => Dispatcher.BeginInvoke(() =>
     {
+        if (_shuttingDown) return;
         if (_standalone)
         {
-            if (wanted && WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (wanted && raise && !Visible) Show();
+            if (wanted && WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            if (wanted && raise && !IsVisible) Show();
             PositionFlyouts();
             return;
         }
         if (wanted)
         {
-            bool wasHidden = !Visible || _crtOverlay.IsPoweringOff;
+            bool wasHidden = !IsVisible || _crtOverlay.IsPoweringOff;
             _crtOverlay.Cancel();
-            if (!Visible) Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             if (wasHidden || raise) RaiseToFront();
+            LayoutCrt();
             PositionFlyouts();
             if (wasHidden) TriggerPowerOn();
         }
-        else if (Visible && !_crtOverlay.IsPoweringOff)
+        else if (IsVisible && !_crtOverlay.IsPoweringOff)
         {
             HideFlyouts();
-            TriggerPowerOff(() => { if (!IsDisposed && Visible) Hide(); });
+            TriggerPowerOff(() => { if (!_shuttingDown && IsVisible) Hide(); });
         }
     });
 
-    protected override void OnShown(EventArgs e)
+    private (Rect DipRect, double Radius) CrtOverlayGeometry()
     {
-        base.OnShown(e);
-        if (_standalone) TriggerPowerOn();
-    }
-
-    private (Rectangle Rect, float Radius) CrtOverlayGeometry()
-    {
-        Point origin = PointToScreen(Point.Empty);
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        Point originPx = _root.PointToScreen(new Point(0, 0));
+        double ox = originPx.X / dpi.DpiScaleX;
+        double oy = originPx.Y / dpi.DpiScaleY;
         if (_fullscreen)
-            return (new Rectangle(origin.X, origin.Y, ClientSize.Width, ClientSize.Height), 0f);
-        Rectangle screen = ScreenBounds;
-        return (new Rectangle(origin.X + screen.Left, origin.Y + screen.Top, screen.Width, screen.Height), Math.Max(8f, screen.Height * ScreenCornerFrac));
+            return (new Rect(ox, oy, _root.ActualWidth, _root.ActualHeight), 0);
+        Rect screen = ScreenBounds;
+        return (new Rect(ox + screen.Left, oy + screen.Top, screen.Width, screen.Height), Math.Max(8, screen.Height * ScreenCornerFrac));
     }
 
     private void TriggerPowerOn()
     {
-        if (!Visible || WindowState == FormWindowState.Minimized) return;
+        if (!IsVisible || WindowState == WindowState.Minimized || _root.ActualWidth <= 0) return;
         CrtSounds.PlayPowerOn(_crtSoundsEnabled);
         var (rect, radius) = CrtOverlayGeometry();
+        EnsureOwned(_crtOverlay);
         _crtOverlay.PlayOn(rect, radius);
     }
 
     private void TriggerPowerOff(Action onFinished)
     {
-        if (!Visible || WindowState == FormWindowState.Minimized) { onFinished(); return; }
+        if (!IsVisible || WindowState == WindowState.Minimized || _root.ActualWidth <= 0) { onFinished(); return; }
         CrtSounds.PlayPowerOff(_crtSoundsEnabled);
-        if (_scanlinesOverlay.Visible) _scanlinesOverlay.Hide();
-        if (_captionOverlay.Visible) _captionOverlay.Hide();
+        if (_scanlinesOverlay.IsVisible) _scanlinesOverlay.Hide();
+        if (_captionOverlay.IsVisible) _captionOverlay.Hide();
         var (rect, radius) = CrtOverlayGeometry();
+        EnsureOwned(_crtOverlay);
         _crtOverlay.PlayOff(rect, radius, onFinished);
     }
 
-    public void SetChannelIndex(int index) => BeginInvoke(() => _channelFlyout.SetActive(index));
+    public void SetChannelIndex(int index) => Dispatcher.BeginInvoke(() => _channelFlyout.SetActive(index));
 
-    public void SetChannels(IReadOnlyList<string> names, int index) => BeginInvoke(() =>
+    public void SetChannels(IReadOnlyList<string> names, int index) => Dispatcher.BeginInvoke(() =>
     {
         _channels = names;
         _channelFlyout.UpdateData(names, index);
-        if (names.Count == 0 && _channelOpen) { _channelOpen = false; _channelFlyout.Hide(); }
-        Invalidate();
+        if (names.Count == 0 && _channelOpen)
+        {
+            _channelOpen = false;
+            _channelFlyout.Hide();
+        }
+        _cabinet.InvalidateVisual();
     });
 
-    public void SetMuted(bool muted) => BeginInvoke(() => _controlFlyout.SetMuted(muted));
+    public void SetMuted(bool muted) => Dispatcher.BeginInvoke(() => _controlFlyout.SetMuted(muted));
 
     public void SetPlaybackState(bool playing, bool paused, string? title, double position, double length, bool seekable) =>
-        BeginInvoke(() => _playerFlyout.UpdatePlayback(playing, paused, title, position, length, seekable));
+        Dispatcher.BeginInvoke(() => _playerFlyout.UpdatePlayback(playing, paused, title, position, length, seekable));
 
     public void SetFavState(bool favMode, bool starred) =>
-        BeginInvoke(() => _channelFlyout.SetFavState(favMode, starred));
+        Dispatcher.BeginInvoke(() => _channelFlyout.SetFavState(favMode, starred));
 
     public void SetEpg(IReadOnlyList<EpgItem> items) =>
-        BeginInvoke(() => _channelFlyout.SetEpg(items));
+        Dispatcher.BeginInvoke(() => _channelFlyout.SetEpg(items));
 
-    public void SetMusicStage(MusicStageState? state) => BeginInvoke(() =>
+    public void SetMusicStage(MusicStageState? state) => Dispatcher.BeginInvoke(() =>
     {
         _stage.SetMusic(state);
         SyncStageVisibility();
     });
 
-    public void SetTrackerStage(TrackerSnapshot? snap) => BeginInvoke(() =>
+    public void SetTrackerStage(TrackerSnapshot? snap) => Dispatcher.BeginInvoke(() =>
     {
         _stage.SetTracker(snap);
         SyncStageVisibility();
@@ -367,114 +453,104 @@ internal sealed class VideoWindow : Form
 
     private void SyncStageVisibility()
     {
-        bool showStage = _stage.HasContent;
-        if (_stage.Visible != showStage)
+        bool want = _stage.HasContent;
+        Visibility target = want ? Visibility.Visible : Visibility.Collapsed;
+        if (_stage.Visibility != target)
         {
-            _stage.Visible = showStage;
-            _picture.Visible = !showStage;
-            if (showStage) _stage.BringToFront();
+            _stage.Visibility = target;
+            _picture.Visibility = want ? Visibility.Collapsed : Visibility.Visible;
+            PositionFlyouts();
         }
     }
 
-    public void SetTvPrefs(int glassPercent, bool fillScreen, bool glowRaster, bool? scanlines = null, bool? silent = null) => BeginInvoke(() =>
+    public void SetTvPrefs(int glassPercent, bool fill, bool glow, bool? scanlines = null, bool? silent = null) => Dispatcher.BeginInvoke(() =>
     {
-        int clamped = Math.Clamp(glassPercent, 0, 100);
-        int alpha = Math.Clamp((int)Math.Round((100 - clamped) * 2.55f), 2, 248);
-        _controlFlyout.SetGlassPercent(clamped);
+        _controlFlyout.SetGlassPercent(glassPercent);
+        int alpha = (int)Math.Round(255 * (1.0 - Math.Clamp(glassPercent, 0, 100) / 100.0 * 0.85));
         SetGlassAlpha(alpha);
-        _fillScreen = fillScreen;
-        _fillItem.Checked = _fillScreen;
-        _playerFlyout.SetFillActive(_fillScreen);
-        UpdateCrop();
-        _channelFlyout.SetGlowing(glowRaster);
-        _glowGrilleItem.Checked = glowRaster;
-        if (scanlines.HasValue)
+        if (_fillScreen != fill)
+        {
+            _fillScreen = fill;
+            _fillItem.IsChecked = fill;
+            _playerFlyout.SetFillActive(fill);
+            UpdateCrop();
+        }
+        if (_channelFlyout.IsGlowing != glow)
+        {
+            _channelFlyout.SetGlowing(glow);
+            _glowGrilleItem.IsChecked = glow;
+        }
+        if (scanlines.HasValue && _scanlines != scanlines.Value)
         {
             _scanlines = scanlines.Value;
-            _scanlinesItem.Checked = _scanlines;
+            _scanlinesItem.IsChecked = _scanlines;
             PositionFlyouts();
         }
         if (silent.HasValue)
         {
             _crtSoundsEnabled = !silent.Value;
-            _crtSoundsItem.Checked = _crtSoundsEnabled;
+            _crtSoundsItem.IsChecked = _crtSoundsEnabled;
         }
     });
 
-    private void EmitTvPrefs(int? glassPercent = null) =>
-        TvPrefsChanged?.Invoke(glassPercent ?? _controlFlyout.GlassPercent, _fillScreen, _channelFlyout.IsGlowing, _scanlines);
-
-    private void ToggleScanlines()
-    {
-        _scanlines = !_scanlines;
-        _scanlinesItem.Checked = _scanlines;
-        PositionFlyouts();
-        EmitTvPrefs();
-        ShowOsd(_scanlines ? "SCANLINES ON" : "SCANLINES OFF");
-    }
-
-    private void SetGlassAlpha(int alpha)
-    {
-        _channelFlyout.SetGlassAlpha(alpha);
-        _controlFlyout.SetGlassAlpha(alpha);
-        _playerFlyout.SetGlassAlpha(alpha);
-    }
-
-    public void SetSubsActive(bool active) => BeginInvoke(() =>
+    public void SetSubsActive(bool active) => Dispatcher.BeginInvoke(() =>
     {
         if (_subsActive == active) return;
         _subsActive = active;
-        Invalidate();
+        _cabinet.InvalidateVisual();
     });
 
-    public void SetLiveCaption(string? text, string? badge) => BeginInvoke(() =>
+    public void SetLiveCaption(string? text, string? badge) => Dispatcher.BeginInvoke(() =>
     {
         bool hasBadge = !string.IsNullOrWhiteSpace(badge);
         _liveCaptionActive = hasBadge || !string.IsNullOrWhiteSpace(text);
         _captionOverlay.SetCaption(text, badge);
         SyncCaptionOverlay();
-        Invalidate();
+        _cabinet.InvalidateVisual();
     });
 
-    public void ShowOsd(string text) => BeginInvoke(() =>
+    public void ShowOsd(string text) => Dispatcher.BeginInvoke(() =>
     {
         _osdText = text;
         _osdRight = text.StartsWith("SUB", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("NO SUB", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("WHISPER", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("SRT", StringComparison.OrdinalIgnoreCase)
             || text.StartsWith("RASTER", StringComparison.OrdinalIgnoreCase);
         _osdTimer.Stop();
         _osdTimer.Start();
-        Invalidate();
+        _cabinet.InvalidateVisual();
     });
 
     private void RaiseToFront()
     {
+        if (_hwnd == 0) return;
         const uint flags = SwpNoMove | SwpNoSize | SwpNoActivate;
-        SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, flags);
-        SetWindowPos(Handle, HwndNoTopmost, 0, 0, 0, 0, flags);
+        SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, flags);
+        SetWindowPos(_hwnd, HwndNoTopmost, 0, 0, 0, 0, flags);
     }
 
     private void HideFlyouts()
     {
-        if (_channelFlyout?.Visible == true) _channelFlyout.Hide();
-        if (_controlFlyout?.Visible == true) _controlFlyout.Hide();
-        if (_playerFlyout?.Visible == true) _playerFlyout.Hide();
-        if (_scanlinesOverlay?.Visible == true) _scanlinesOverlay.Hide();
-        if (_captionOverlay?.Visible == true && (!Visible || WindowState == FormWindowState.Minimized || _crtOverlay?.IsPoweringOff == true))
+        if (_channelFlyout.IsVisible) _channelFlyout.Hide();
+        if (_controlFlyout.IsVisible) _controlFlyout.Hide();
+        if (_playerFlyout.IsVisible) _playerFlyout.Hide();
+        if (_scanlinesOverlay.IsVisible) _scanlinesOverlay.Hide();
+        if (_captionOverlay.IsVisible && (!IsVisible || WindowState == WindowState.Minimized || _crtOverlay.IsPoweringOff))
             _captionOverlay.Hide();
     }
 
     private void SyncCaptionOverlay()
     {
-        if (_captionOverlay == null) return;
-        bool want = _captionOverlay.HasCaption && Visible && WindowState != FormWindowState.Minimized && _crtOverlay?.IsPoweringOff != true;
+        if (_root.ActualWidth <= 0) return;
+        bool want = _captionOverlay.HasCaption && IsVisible && WindowState != WindowState.Minimized && !_crtOverlay.IsPoweringOff;
         if (want)
         {
             var (rect, radius) = CrtOverlayGeometry();
             _captionOverlay.SyncBounds(rect, radius);
-            if (!_captionOverlay.Visible) _captionOverlay.Show();
+            ShowOverlay(_captionOverlay);
         }
-        else if (_captionOverlay.Visible)
+        else if (_captionOverlay.IsVisible)
         {
             _captionOverlay.Hide();
         }
@@ -484,9 +560,9 @@ internal sealed class VideoWindow : Form
     {
         if (_fullscreen || _channels.Count == 0) return;
         _channelOpen = !_channelOpen;
-        if (_channelOpen) { PositionFlyouts(); _channelFlyout.Show(); }
+        if (_channelOpen) { PositionFlyouts(); ShowOverlay(_channelFlyout); }
         else { _channelFlyout.Hide(); PositionFlyouts(); }
-        Invalidate();
+        _cabinet.InvalidateVisual();
     }
 
     private void ToggleGuideMode()
@@ -498,8 +574,8 @@ internal sealed class VideoWindow : Form
             _channelOpen = true;
             if (!_channelFlyout.GuideMode) _channelFlyout.ToggleGuideMode();
             PositionFlyouts();
-            _channelFlyout.Show();
-            Invalidate();
+            ShowOverlay(_channelFlyout);
+            _cabinet.InvalidateVisual();
             return;
         }
         _channelFlyout.ToggleGuideMode();
@@ -510,33 +586,42 @@ internal sealed class VideoWindow : Form
     {
         if (_fullscreen) return;
         _controlOpen = !_controlOpen;
-        if (_controlOpen) { PositionFlyouts(); _controlFlyout.Show(); }
+        if (_controlOpen) { PositionFlyouts(); ShowOverlay(_controlFlyout); }
         else { _controlFlyout.Hide(); PositionFlyouts(); }
-        Invalidate();
+        _cabinet.InvalidateVisual();
     }
 
     private void TogglePlayerFlyout()
     {
         if (_fullscreen) return;
         _playerOpen = !_playerOpen;
-        if (_playerOpen) { PositionFlyouts(); _playerFlyout.Show(); }
+        if (_playerOpen) { PositionFlyouts(); ShowOverlay(_playerFlyout); }
         else { _playerFlyout.Hide(); PositionFlyouts(); }
-        Invalidate();
+        _cabinet.InvalidateVisual();
     }
 
     private void ToggleGrilleStyle()
     {
         bool next = !_channelFlyout.IsGlowing;
         _channelFlyout.SetGlowing(next);
-        _glowGrilleItem.Checked = next;
+        _glowGrilleItem.IsChecked = next;
         EmitTvPrefs();
         ShowOsd(next ? "RASTER: GLOW" : "RASTER: BLACK");
+    }
+
+    private void ToggleScanlines()
+    {
+        _scanlines = !_scanlines;
+        _scanlinesItem.IsChecked = _scanlines;
+        PositionFlyouts();
+        EmitTvPrefs();
+        ShowOsd(_scanlines ? "CRT SCANLINES: ON" : "CRT SCANLINES: OFF");
     }
 
     private void ToggleCrop()
     {
         _fillScreen = !_fillScreen;
-        _fillItem.Checked = _fillScreen;
+        _fillItem.IsChecked = _fillScreen;
         _playerFlyout.SetFillActive(_fillScreen);
         UpdateCrop();
         EmitTvPrefs();
@@ -546,8 +631,8 @@ internal sealed class VideoWindow : Form
     private void UpdateCrop()
     {
         if (_fullscreen || !_fillScreen) { _cropRatio = null; return; }
-        Rectangle screen = ScreenBounds;
-        _cropRatio = $"{screen.Width}:{screen.Height}";
+        Rect screen = ScreenBounds;
+        _cropRatio = $"{Math.Max(1, (int)Math.Round(screen.Width))}:{Math.Max(1, (int)Math.Round(screen.Height))}";
     }
 
     private void ToggleFullscreen()
@@ -555,136 +640,183 @@ internal sealed class VideoWindow : Form
         if (_fullscreen)
         {
             _fullscreen = false;
-            FormBorderStyle = _savedBorder;
+            WindowStyle = _savedStyle;
+            ResizeMode = _savedResize;
+            WindowState = WindowState.Normal;
+            Left = _savedBounds.Left;
+            Top = _savedBounds.Top;
+            Width = _savedBounds.Width;
+            Height = _savedBounds.Height;
             WindowState = _savedState;
-            Bounds = _savedBounds;
         }
         else
         {
             HideFlyouts();
-            _savedBorder = FormBorderStyle;
+            _savedStyle = WindowStyle;
+            _savedResize = ResizeMode;
             _savedState = WindowState;
-            _savedBounds = Bounds;
+            _savedBounds = new Rect(Left, Top, Width, Height);
             _fullscreen = true;
-            FormBorderStyle = FormBorderStyle.None;
-            WindowState = FormWindowState.Normal;
-            Bounds = Screen.FromControl(this).Bounds;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            WindowState = WindowState.Maximized;
         }
-        _fullItem.Checked = _fullscreen;
-        PerformLayout();
+        _fullItem.IsChecked = _fullscreen;
+        LayoutCrt();
         PositionFlyouts();
-        Invalidate();
+        _cabinet.InvalidateVisual();
     }
+
+    private void SetGlassAlpha(int alpha)
+    {
+        _channelFlyout.SetGlassAlpha(alpha);
+        _controlFlyout.SetGlassAlpha(alpha);
+        _playerFlyout.SetGlassAlpha(alpha);
+    }
+
+    private void EmitTvPrefs(int? glassOverride = null) =>
+        TvPrefsChanged?.Invoke(glassOverride ?? _controlFlyout.GlassPercent, _fillScreen, _channelFlyout.IsGlowing, _scanlines);
 
     private void PositionFlyouts()
     {
+        if (_root.ActualWidth <= 0 || _root.ActualHeight <= 0) return;
         SyncCaptionOverlay();
-        if (_channelFlyout == null || _controlFlyout == null || _playerFlyout == null) return;
-        if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) { HideFlyouts(); return; }
-        Rectangle screen = ScreenBounds;
-        Point origin = PointToScreen(Point.Empty);
+        if (!IsVisible || _fullscreen || WindowState == WindowState.Minimized) { HideFlyouts(); return; }
 
-        // Full-width black/translucent player controls bar spanning the entire width of the video above | R O D A |
-        int plyW = Math.Max(340, screen.Width - 12);
-        int plyH = _playerFlyout.Height;
-        int plyY = origin.Y + screen.Bottom - plyH - 6;
-        _playerFlyout.Bounds = new Rectangle(origin.X + screen.Left + 6, plyY, plyW, plyH);
-        if (_playerOpen && !_playerFlyout.Visible) _playerFlyout.Show();
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        Point originPx = _root.PointToScreen(new Point(0, 0));
+        double ox = originPx.X / dpi.DpiScaleX;
+        double oy = originPx.Y / dpi.DpiScaleY;
+        Rect screen = ScreenBounds;
 
-        // Reserve bottom clearance above PlayerFlyout when open so neither Channels nor Controls ever overlap it
-        int bottomReserve = _playerOpen ? plyH + 14 : 6;
+        double plyW = Math.Max(340, screen.Width - 12);
+        double plyH = _playerFlyout.Height;
+        double plyY = oy + screen.Bottom - plyH - 6;
+        _playerFlyout.SyncRect(new Rect(ox + screen.Left + 6, plyY, plyW, plyH));
+        if (_playerOpen) ShowOverlay(_playerFlyout);
 
-        // Wide vertical channel raster flyout (expands slightly when showing Full TV Guide synopses)
-        int chW = _channelFlyout.GuideMode
-            ? Math.Clamp((int)(ClientSize.Width * 0.42), 320, 440)
-            : Math.Clamp((int)(ClientSize.Width * 0.34), 260, 380);
-        int chH = Math.Max(140, screen.Height - bottomReserve - 10);
-        int chX = origin.X + screen.Right - chW - 4;
-        _channelFlyout.Bounds = new Rectangle(chX, origin.Y + screen.Top + 8, chW, chH);
-        if (_channelOpen && _channels.Count > 0 && !_channelFlyout.Visible) _channelFlyout.Show();
+        double bottomReserve = _playerOpen ? plyH + 14 : 6;
+        double chW = _channelFlyout.GuideMode
+            ? Math.Clamp(_root.ActualWidth * 0.42, 320, 440)
+            : Math.Clamp(_root.ActualWidth * 0.34, 260, 380);
+        double chH = Math.Max(140, screen.Height - bottomReserve - 10);
+        double chX = ox + screen.Right - chW - 4;
+        _channelFlyout.SyncRect(new Rect(chX, oy + screen.Top + 8, chW, chH));
+        if (_channelOpen && _channels.Count > 0) ShowOverlay(_channelFlyout);
 
-        // Compact 5-slider vertical control flyout floating cleanly on the bottom-left (stacked above PlayerFlyout if open)
-        int ctlX = origin.X + screen.Left + 6;
-        int ctlY = Math.Max(origin.Y + screen.Top + 8, origin.Y + screen.Bottom - bottomReserve - _controlFlyout.Height);
-        _controlFlyout.Location = new Point(ctlX, ctlY);
-        if (_controlOpen && !_controlFlyout.Visible) _controlFlyout.Show();
+        double ctlX = ox + screen.Left + 6;
+        double ctlY = Math.Max(oy + screen.Top + 8, oy + screen.Bottom - bottomReserve - _controlFlyout.Height);
+        _controlFlyout.SyncRect(new Rect(ctlX, ctlY, _controlFlyout.Width, _controlFlyout.Height));
+        if (_controlOpen) ShowOverlay(_controlFlyout);
 
-        if (_crtOverlay?.Visible == true)
+        if (_crtOverlay.IsVisible)
         {
             var (rect, radius) = CrtOverlayGeometry();
             _crtOverlay.SyncBounds(rect, radius);
         }
-        if (_scanlinesOverlay != null)
+
+        bool wantScanlines = _scanlines && IsVisible && WindowState != WindowState.Minimized && _stage.Visibility != Visibility.Visible && !_crtOverlay.IsPoweringOff;
+        if (wantScanlines)
         {
-            bool wantScanlines = _scanlines && Visible && WindowState != FormWindowState.Minimized && !_stage.Visible && _crtOverlay?.IsPoweringOff != true;
-            if (wantScanlines)
-            {
-                var (rect, radius) = CrtOverlayGeometry();
-                _scanlinesOverlay.SyncBounds(rect, radius);
-                if (!_scanlinesOverlay.Visible) _scanlinesOverlay.Show();
-            }
-            else if (_scanlinesOverlay.Visible)
-            {
-                _scanlinesOverlay.Hide();
-            }
+            var (rect, radius) = CrtOverlayGeometry();
+            _scanlinesOverlay.SyncBounds(rect, radius);
+            ShowOverlay(_scanlinesOverlay);
+        }
+        else if (_scanlinesOverlay.IsVisible)
+        {
+            _scanlinesOverlay.Hide();
         }
     }
 
-    protected override void OnMove(EventArgs e)
+    private void LayoutCrt()
     {
-        base.OnMove(e);
+        double w = _root.ActualWidth, h = _root.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        if (_fullscreen)
+        {
+            _picture.Margin = new Thickness(0);
+            _picture.Width = w;
+            _picture.Height = h;
+            _picture.SetCornerRadius(0);
+            _stage.Margin = new Thickness(0);
+            _stage.Width = w;
+            _stage.Height = h;
+            _stage.Clip = null;
+            _cropRatio = null;
+            return;
+        }
+
+        Rect s = ScreenBounds;
+        double cornerR = Math.Max(8, s.Height * ScreenCornerFrac);
+        _picture.Margin = new Thickness(s.Left, s.Top, 0, 0);
+        _picture.Width = s.Width;
+        _picture.Height = s.Height;
+        _picture.SetCornerRadius(cornerR);
+
+        _stage.Margin = new Thickness(s.Left, s.Top, 0, 0);
+        _stage.Width = s.Width;
+        _stage.Height = s.Height;
+        _stage.Clip = new RectangleGeometry(new Rect(0, 0, s.Width, s.Height), cornerR, cornerR);
+
+        UpdateCrop();
         PositionFlyouts();
+        _cabinet.InvalidateVisual();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.Escape)
+        base.OnKeyDown(e);
+        if (e.Key == Key.Escape)
         {
-            if (_channelOpen || _controlOpen || _playerOpen) { _channelOpen = _controlOpen = _playerOpen = false; HideFlyouts(); Invalidate(); e.Handled = true; }
+            if (_channelOpen || _controlOpen || _playerOpen) { _channelOpen = _controlOpen = _playerOpen = false; HideFlyouts(); _cabinet.InvalidateVisual(); e.Handled = true; }
             else if (_fullscreen) { ToggleFullscreen(); e.Handled = true; }
         }
-        else if (e.KeyCode == Keys.F) { ToggleFullscreen(); e.Handled = true; }
-        else if (e.KeyCode == Keys.C) { ToggleCrop(); e.Handled = true; }
-        else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
-        else if (e.KeyCode == Keys.S) { ToggleScanlines(); e.Handled = true; }
-        else if (e.KeyCode == Keys.E) { ToggleGuideMode(); e.Handled = true; }
-        else if (!_standalone && e.KeyCode == Keys.W) { AiCaptionsRequested?.Invoke(_liveCaptionActive ? "off" : "toggle"); e.Handled = true; }
-        else if (e.KeyCode == Keys.L && _stage.HasContent) { _stage.ToggleSecondaryView(); e.Handled = true; }
-        else if (e.KeyCode == Keys.A && _stage.HasContent) { TrackerActionRequested?.Invoke("amiga", 0); e.Handled = true; }
-        else if (e.KeyCode == Keys.R) { SeekRequested?.Invoke(0); ShowOsd("RESTARTED 0:00"); e.Handled = true; }
-        else if (_standalone && e.KeyCode == Keys.O) { LibraryRequested?.Invoke(); e.Handled = true; }
-        else if (e.KeyCode == Keys.Space) { PlayPauseRequested?.Invoke(); e.Handled = true; }
-        base.OnKeyDown(e);
+        else if (e.Key == Key.F) { ToggleFullscreen(); e.Handled = true; }
+        else if (e.Key == Key.C) { ToggleCrop(); e.Handled = true; }
+        else if (e.Key == Key.G) { ToggleGrilleStyle(); e.Handled = true; }
+        else if (e.Key == Key.S) { ToggleScanlines(); e.Handled = true; }
+        else if (e.Key == Key.E) { ToggleGuideMode(); e.Handled = true; }
+        else if (!_standalone && e.Key == Key.W) { AiCaptionsRequested?.Invoke(_liveCaptionActive ? "off" : "toggle"); e.Handled = true; }
+        else if (e.Key == Key.L && _stage.HasContent) { _stage.ToggleSecondaryView(); e.Handled = true; }
+        else if (e.Key == Key.A && _stage.HasContent) { TrackerActionRequested?.Invoke("amiga", 0); e.Handled = true; }
+        else if (e.Key == Key.R) { SeekRequested?.Invoke(0); ShowOsd("RESTARTED 0:00"); e.Handled = true; }
+        else if (_standalone && e.Key == Key.O) { LibraryRequested?.Invoke(); e.Handled = true; }
+        else if (e.Key == Key.Space) { PlayPauseRequested?.Invoke(); e.Handled = true; }
     }
 
-    protected override void OnFormClosing(FormClosingEventArgs e)
+    protected override void OnClosing(CancelEventArgs e)
     {
+        if (_shuttingDown) { CleanupAll(); base.OnClosing(e); return; }
+
         if (_standalone)
         {
-            if (e.CloseReason == CloseReason.UserClosing && !_powerOffFinished && !_crtOverlay.IsPoweringOff && Visible && WindowState != FormWindowState.Minimized)
+            if (!_powerOffFinished && !_crtOverlay.IsPoweringOff && IsVisible && WindowState != WindowState.Minimized)
             {
                 e.Cancel = true;
                 HideFlyouts();
                 TriggerPowerOff(() =>
                 {
                     _powerOffFinished = true;
-                    if (!IsDisposed) Close();
+                    _shuttingDown = true;
+                    Close();
                 });
                 return;
             }
             _crtOverlay.Cancel();
             HideFlyouts();
             Closed?.Invoke();
+            CleanupAll();
         }
-        else if (e.CloseReason == CloseReason.UserClosing)
+        else
         {
             e.Cancel = true;
             HideFlyouts();
-            if (!_crtOverlay.IsPoweringOff && Visible && WindowState != FormWindowState.Minimized)
+            if (!_crtOverlay.IsPoweringOff && IsVisible && WindowState != WindowState.Minimized)
             {
                 TriggerPowerOff(() =>
                 {
-                    if (!IsDisposed && Visible) Hide();
+                    if (!_shuttingDown && IsVisible) Hide();
                     Closed?.Invoke();
                 });
             }
@@ -695,99 +827,74 @@ internal sealed class VideoWindow : Form
                 Closed?.Invoke();
             }
         }
-        base.OnFormClosing(e);
+        base.OnClosing(e);
     }
 
-    protected override void Dispose(bool disposing)
+    public void ShutdownNow()
     {
-        if (disposing)
-        {
-            if (_hotkeysRegistered && IsHandleCreated)
-            {
-                _hotkeysRegistered = false;
-                _ = UnregisterHotKey(Handle, HkPlayPause);
-                _ = UnregisterHotKey(Handle, HkNext);
-                _ = UnregisterHotKey(Handle, HkPrev);
-                _ = UnregisterHotKey(Handle, HkStop);
-            }
-            _frameCache?.Dispose();
-            _captionOverlay.Dispose();
-            _scanlinesOverlay.Dispose();
-            _crtOverlay.Dispose();
-            _channelFlyout.Dispose();
-            _controlFlyout.Dispose();
-            _playerFlyout.Dispose();
-            _tip.Dispose();
-            _osdTimer.Dispose();
-        }
-        base.Dispose(disposing);
+        _shuttingDown = true;
+        CleanupAll();
+        Close();
     }
 
-    private Rectangle HousingBounds => new(
+    private void CleanupAll()
+    {
+        if (_hotkeysRegistered && _hwnd != 0)
+        {
+            _hotkeysRegistered = false;
+            _ = UnregisterHotKey(_hwnd, HkPlayPause);
+            _ = UnregisterHotKey(_hwnd, HkNext);
+            _ = UnregisterHotKey(_hwnd, HkPrev);
+            _ = UnregisterHotKey(_hwnd, HkStop);
+        }
+        _osdTimer.Stop();
+        _stage.StopTimer();
+        _crtOverlay.Cancel();
+        CloseChild(_captionOverlay);
+        CloseChild(_scanlinesOverlay);
+        CloseChild(_crtOverlay);
+        CloseChild(_channelFlyout);
+        CloseChild(_controlFlyout);
+        CloseChild(_playerFlyout);
+        _picture.Dispose();
+    }
+
+    private static void CloseChild(Window w)
+    {
+        try { w.Close(); } catch { }
+    }
+
+    // ---- Bezel geometry & interaction ----
+
+    private Rect HousingBounds => new(
         WoodPad + ChromePad,
         WoodPad + ChromePad,
-        Math.Max(60, ClientSize.Width - (WoodPad + ChromePad) * 2),
-        Math.Max(60, ClientSize.Height - (WoodPad + ChromePad) * 2));
+        Math.Max(60, _root.ActualWidth - (WoodPad + ChromePad) * 2),
+        Math.Max(60, _root.ActualHeight - (WoodPad + ChromePad) * 2));
 
-    private Rectangle ScreenBounds
+    private Rect ScreenBounds
     {
         get
         {
-            Rectangle h = HousingBounds;
-            return new Rectangle(
-                h.Left + RimLeft,
-                h.Top + RimTop,
-                Math.Max(40, h.Width - RimLeft - RimRight),
-                Math.Max(40, h.Height - RimTop - RimBottom));
+            Rect h = HousingBounds;
+            return new Rect(h.Left + RimLeft, h.Top + RimTop, Math.Max(40, h.Width - RimLeft - RimRight), Math.Max(40, h.Height - RimTop - RimBottom));
         }
     }
 
-    private RectangleF ChannelTabRect
+    private Rect ChannelTabRect
     {
         get
         {
-            Rectangle h = HousingBounds;
-            float tabH = 54f;
-            return new RectangleF(h.Right - RimRight + 2, h.Top + (h.Height - RimBottom - tabH) / 2f, RimRight - 3, tabH);
+            Rect h = HousingBounds;
+            const double tabH = 54;
+            return new Rect(h.Right - RimRight + 2, h.Top + (h.Height - RimBottom - tabH) / 2.0, RimRight - 3, tabH);
         }
     }
 
-    private RectangleF ControlsTabRect
-    {
-        get
-        {
-            Rectangle h = HousingBounds;
-            return new RectangleF(h.Left + RimLeft, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
-        }
-    }
-
-    private RectangleF LibraryTabRect
-    {
-        get
-        {
-            Rectangle h = HousingBounds;
-            return new RectangleF(h.Left + RimLeft + 46, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
-        }
-    }
-
-    private RectangleF PlayerTabRect
-    {
-        get
-        {
-            Rectangle h = HousingBounds;
-            float w = 114f;
-            return new RectangleF(h.Left + (h.Width - w) / 2f, h.Bottom - RimBottom + 4, w, RimBottom - 7);
-        }
-    }
-
-    private RectangleF SubToggleRect
-    {
-        get
-        {
-            Rectangle h = HousingBounds;
-            return new RectangleF(h.Right - RimRight - 42, h.Bottom - RimBottom + 4, 42, RimBottom - 7);
-        }
-    }
+    private Rect ControlsTabRect { get { Rect h = HousingBounds; return new Rect(h.Left + RimLeft, h.Bottom - RimBottom + 4, 42, RimBottom - 7); } }
+    private Rect LibraryTabRect { get { Rect h = HousingBounds; return new Rect(h.Left + RimLeft + 46, h.Bottom - RimBottom + 4, 42, RimBottom - 7); } }
+    private Rect PlayerTabRect { get { Rect h = HousingBounds; return new Rect(h.Left + (h.Width - 114) / 2.0, h.Bottom - RimBottom + 4, 114, RimBottom - 7); } }
+    private Rect SubToggleRect { get { Rect h = HousingBounds; return new Rect(h.Right - RimRight - 42, h.Bottom - RimBottom + 4, 42, RimBottom - 7); } }
 
     private BezelHit HitBezel(Point p)
     {
@@ -803,12 +910,12 @@ internal sealed class VideoWindow : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        BezelHit hit = HitBezel(e.Location);
+        BezelHit hit = HitBezel(e.GetPosition(_root));
         if (hit != _hover)
         {
             _hover = hit;
-            Cursor = hit != BezelHit.None ? Cursors.Hand : Cursors.Default;
-            string tip = hit switch
+            Cursor = hit != BezelHit.None ? Cursors.Hand : Cursors.Arrow;
+            _cabinet.ToolTip = hit switch
             {
                 BezelHit.ChannelTab => "Channels flyout (click to show / hide)",
                 BezelHit.ControlsTab => "Picture, volume & glass sliders (click to show / hide)",
@@ -817,24 +924,29 @@ internal sealed class VideoWindow : Form
                 BezelHit.SubToggle => _standalone
                     ? "Subtitles (click to cycle tracks)"
                     : "Subtitles (left-click: tracks · right-click: Whisper AI captions & .srt)",
-                _ => "",
+                _ => null,
             };
-            _tip.SetToolTip(this, tip);
-            Invalidate();
+            _cabinet.InvalidateVisual();
         }
     }
 
-    protected override void OnMouseLeave(EventArgs e)
+    protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        if (_hover != BezelHit.None) { _hover = BezelHit.None; Cursor = Cursors.Default; Invalidate(); }
+        if (_hover != BezelHit.None) { _hover = BezelHit.None; Cursor = Cursors.Arrow; _cabinet.InvalidateVisual(); }
     }
 
-    protected override void OnMouseDown(MouseEventArgs e)
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
-        base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left) return;
-        switch (HitBezel(e.Location))
+        base.OnMouseLeftButtonDown(e);
+        Point p = e.GetPosition(_root);
+        BezelHit hit = HitBezel(p);
+        if (hit == BezelHit.None)
+        {
+            if (e.ClickCount == 2) ToggleFullscreen();
+            return;
+        }
+        switch (hit)
         {
             case BezelHit.ChannelTab: ToggleChannelFlyout(); break;
             case BezelHit.ControlsTab: ToggleControlFlyout(); break;
@@ -844,245 +956,204 @@ internal sealed class VideoWindow : Form
         }
     }
 
-    protected override void OnMouseWheel(MouseEventArgs e)
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (HitBezel(e.Location) == BezelHit.ChannelTab && _channels.Count > 0)
+        if (HitBezel(e.GetPosition(_root)) == BezelHit.ChannelTab && _channels.Count > 0)
             StepChannelRequested?.Invoke(e.Delta > 0 ? 1 : -1);
     }
 
-    protected override void OnLayout(LayoutEventArgs e)
+    // ---- 1968 walnut-and-chrome cabinet rendering ----
+
+    private void RenderCabinetOverlay(DrawingContext dc, double w, double h)
     {
-        base.OnLayout(e);
-        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
         if (_fullscreen)
         {
-            _picture.Bounds = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
-            _picture.Region?.Dispose();
-            _picture.Region = null;
-            _stage.Bounds = _picture.Bounds;
-            _stage.Region?.Dispose();
-            _stage.Region = null;
-            _cropRatio = null;
+            dc.DrawRectangle(Brushes.Black, null, new Rect(0, 0, w, h));
             return;
         }
-        Rectangle screen = ScreenBounds;
-        _picture.Bounds = screen;
-        _stage.Bounds = screen;
-        UpdateCrop();
-        float cornerR = Math.Max(8f, screen.Height * ScreenCornerFrac);
-        using GraphicsPath round1 = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), cornerR);
-        _picture.Region?.Dispose();
-        _picture.Region = new Region(round1);
-        using GraphicsPath round2 = Rounded(new RectangleF(0, 0, screen.Width, screen.Height), cornerR);
-        _stage.Region?.Dispose();
-        _stage.Region = new Region(round2);
-        PositionFlyouts();
-    }
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        if (_fullscreen) { e.Graphics.Clear(Color.Black); return; }
-        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
-
-        if (_frameCache == null || _cacheSize != ClientSize)
+        // 1. Real 9-sliced walnut wood + chrome frame from Assets/tv-front.jpg
+        if (PlateSlices is { Length: 8 } s)
         {
-            _frameCache?.Dispose();
-            _cacheSize = ClientSize;
-            _frameCache = RenderCabinetFrame(ClientSize);
-        }
-        e.Graphics.DrawImageUnscaled(_frameCache, 0, 0);
-
-        Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-
-        // Right bezel '<' / '>' vertical bracket tab (no heavy box)
-        if (_channels.Count > 0)
-        {
-            RectangleF tr = ChannelTabRect;
-            DrawEdgeChevron(g, tr, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen);
-        }
-
-        // Bottom-left | sliders icon | (plus | library icon | in standalone mode), centered | R O D A |, bottom-right | subs icon |
-        DrawBezelIconTab(g, ControlsTabRect, _hover == BezelHit.ControlsTab, _controlOpen, DrawSlidersIcon);
-        if (_standalone)
-            DrawBezelIconTab(g, LibraryTabRect, _hover == BezelHit.LibraryTab, false, DrawLibraryIcon);
-        using (var badgeFont = new Font("Segoe UI", 9.0f, FontStyle.Bold))
-            LayeredFlyout.DrawBarMenu(g, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, badgeFont);
-        DrawBezelIconTab(g, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive || _liveCaptionActive, DrawSubsIcon);
-
-        // Transient OSD readout on the bottom rim beside the control that triggered it
-        // (subtitle/raster messages sit right beside | SUB | on the right; volume/picture messages sit beside | CONTROLS | on the left)
-        if (!string.IsNullOrEmpty(_osdText))
-        {
-            using var font = new Font("Consolas", 8.2f, FontStyle.Bold);
-            using var fg = new SolidBrush(Color.FromArgb(255, 156, 242, 255));
-            using var sf = new StringFormat
-            {
-                LineAlignment = StringAlignment.Center,
-                Alignment = _osdRight ? StringAlignment.Far : StringAlignment.Near,
-                Trimming = StringTrimming.EllipsisCharacter,
-                FormatFlags = StringFormatFlags.NoWrap,
-            };
-            RectangleF pTab = PlayerTabRect;
-            float leftStart = (_standalone ? LibraryTabRect.Right : ControlsTabRect.Right) + 10;
-            RectangleF box = _osdRight
-                ? new RectangleF(pTab.Right + 10, SubToggleRect.Top, Math.Max(20, SubToggleRect.Left - pTab.Right - 20), SubToggleRect.Height)
-                : new RectangleF(leftStart, ControlsTabRect.Top, Math.Max(20, pTab.Left - leftStart - 10), ControlsTabRect.Height);
-            g.DrawString(_osdText, font, fg, box, sf);
-        }
-    }
-
-    private static void DrawBezelIconTab(Graphics g, RectangleF r, bool hover, bool active, Action<Graphics, float, float, Color> drawGlyph)
-    {
-        if (hover || active)
-        {
-            using var wash = new SolidBrush(active ? Color.FromArgb(85, 34, 118, 145) : Color.FromArgb(65, 255, 255, 255));
-            g.FillRectangle(wash, r.X + 2, r.Y + 1, r.Width - 4, r.Height - 2);
-        }
-        Color barCol = active ? Color.FromArgb(245, 112, 232, 252) : hover ? Color.FromArgb(230, 235, 240, 244) : Color.FromArgb(165, 198, 194, 184);
-        Color inkCol = active ? Color.FromArgb(255, 214, 252, 255) : hover ? Color.White : Color.FromArgb(238, 234, 224);
-        float y0 = r.Y + 3, y1 = r.Bottom - 3;
-        using (var pen = new Pen(barCol, 1.3f))
-        {
-            g.DrawLine(pen, r.X + 2, y0, r.X + 2, y1);
-            g.DrawLine(pen, r.Right - 2, y0, r.Right - 2, y1);
-        }
-        float cx = r.X + r.Width / 2f;
-        float cy = r.Y + r.Height / 2f;
-        drawGlyph(g, cx + 0.7f, cy + 0.7f, Color.FromArgb(180, 0, 0, 0));
-        drawGlyph(g, cx, cy, inkCol);
-    }
-
-    private static void DrawSlidersIcon(Graphics g, float cx, float cy, Color color)
-    {
-        using var track = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using var thumb = new Pen(color, 2.0f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        float[] xs = [cx - 5f, cx, cx + 5f];
-        float[] ys = [cy - 1.5f, cy + 2f, cy - 2.2f];
-        for (int i = 0; i < 3; i++)
-        {
-            g.DrawLine(track, xs[i], cy - 5f, xs[i], cy + 5f);
-            g.DrawLine(thumb, xs[i] - 1.8f, ys[i], xs[i] + 1.8f, ys[i]);
-        }
-    }
-
-    private static void DrawLibraryIcon(Graphics g, float cx, float cy, Color color)
-    {
-        using var pen = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        g.DrawLines(pen, [
-            new PointF(cx - 7.5f, cy - 4.5f),
-            new PointF(cx - 2.0f, cy - 4.5f),
-            new PointF(cx - 0.5f, cy - 2.5f),
-            new PointF(cx + 7.5f, cy - 2.5f),
-            new PointF(cx + 7.5f, cy + 4.8f),
-            new PointF(cx - 7.5f, cy + 4.8f),
-            new PointF(cx - 7.5f, cy - 4.5f),
-        ]);
-    }
-
-    private static void DrawSubsIcon(Graphics g, float cx, float cy, Color color)
-    {
-        using var pen = new Pen(color, 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        g.DrawRectangle(pen, cx - 7.5f, cy - 5f, 15f, 10f);
-        g.DrawLine(pen, cx - 5f, cy + 0.6f, cx + 0.5f, cy + 0.6f);
-        g.DrawLine(pen, cx + 2.5f, cy + 0.6f, cx + 5f, cy + 0.6f);
-        g.DrawLine(pen, cx - 5f, cy + 3f, cx - 1.8f, cy + 3f);
-        g.DrawLine(pen, cx + 0.2f, cy + 3f, cx + 5f, cy + 3f);
-    }
-
-    private static void DrawEdgeChevron(Graphics g, RectangleF r, string glyph, bool hover, bool active)
-    {
-        Color barCol = active ? Color.FromArgb(240, 112, 232, 252) : hover ? Color.FromArgb(220, 235, 240, 244) : Color.FromArgb(135, 178, 174, 164);
-        Color txtCol = active ? Color.FromArgb(255, 224, 252, 255) : hover ? Color.White : Color.FromArgb(220, 218, 210);
-        using (var pen = new Pen(barCol, 1.2f))
-        {
-            g.DrawLine(pen, r.X + 4, r.Y + 4, r.Right - 4, r.Y + 4);
-            g.DrawLine(pen, r.X + 4, r.Bottom - 4, r.Right - 4, r.Bottom - 4);
-        }
-        using var font = new Font("Segoe UI", 10f, FontStyle.Bold);
-        SizeF sz = g.MeasureString(glyph, font);
-        using var tb = new SolidBrush(txtCol);
-        g.DrawString(glyph, font, tb, r.X + (r.Width - sz.Width) / 2f, r.Y + (r.Height - sz.Height) / 2f);
-    }
-
-    /// <summary>Builds the photorealistic walnut-and-chrome cabinet frame by 9-slicing the authentic outer walnut wood
-    /// and chrome trim from Assets/tv-front.jpg, framing the expanded dark CRT housing + centered | R O D A | badge.</summary>
-    private Bitmap RenderCabinetFrame(Size sz)
-    {
-        var bmp = new Bitmap(sz.Width, sz.Height);
-        using Graphics g = Graphics.FromImage(bmp);
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.SmoothingMode = SmoothingMode.HighQuality;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        // 1. Real oiled American walnut wood perimeter + outer chrome frame 9-sliced from Assets/tv-front.jpg
-        if (FrontPlate != null)
-        {
-            int fw = FrontPlate.Width, fh = FrontPlate.Height;
-            int srcEdge = 58; // captures full walnut wood + outer chrome bezel of tv-front.jpg
-            int dstEdge = WoodPad + ChromePad + 2;
-            // Four mitered corners
-            g.DrawImage(FrontPlate, new Rectangle(0, 0, dstEdge, dstEdge), new Rectangle(0, 0, srcEdge, srcEdge), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, 0, dstEdge, dstEdge), new Rectangle(fw - srcEdge, 0, srcEdge, srcEdge), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(0, sz.Height - dstEdge, dstEdge, dstEdge), new Rectangle(0, fh - srcEdge, srcEdge, srcEdge), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, sz.Height - dstEdge, dstEdge, dstEdge), new Rectangle(fw - srcEdge, fh - srcEdge, srcEdge, srcEdge), GraphicsUnit.Pixel);
-            // Four stretched straight wood+chrome strips
-            g.DrawImage(FrontPlate, new Rectangle(dstEdge, 0, sz.Width - dstEdge * 2, dstEdge), new Rectangle(srcEdge, 0, fw - srcEdge * 2, srcEdge), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(dstEdge, sz.Height - dstEdge, sz.Width - dstEdge * 2, dstEdge), new Rectangle(srcEdge, fh - srcEdge, fw - srcEdge * 2, srcEdge), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(0, dstEdge, dstEdge, sz.Height - dstEdge * 2), new Rectangle(0, srcEdge, srcEdge, fh - srcEdge * 2), GraphicsUnit.Pixel);
-            g.DrawImage(FrontPlate, new Rectangle(sz.Width - dstEdge, dstEdge, dstEdge, sz.Height - dstEdge * 2), new Rectangle(fw - srcEdge, srcEdge, srcEdge, fh - srcEdge * 2), GraphicsUnit.Pixel);
+            double edge = WoodPad + ChromePad + 2;
+            dc.DrawImage(s[0], new Rect(0, 0, edge, edge));
+            dc.DrawImage(s[1], new Rect(w - edge, 0, edge, edge));
+            dc.DrawImage(s[2], new Rect(0, h - edge, edge, edge));
+            dc.DrawImage(s[3], new Rect(w - edge, h - edge, edge, edge));
+            dc.DrawImage(s[4], new Rect(edge, 0, Math.Max(0, w - edge * 2), edge));
+            dc.DrawImage(s[5], new Rect(edge, h - edge, Math.Max(0, w - edge * 2), edge));
+            dc.DrawImage(s[6], new Rect(0, edge, edge, Math.Max(0, h - edge * 2)));
+            dc.DrawImage(s[7], new Rect(w - edge, edge, edge, Math.Max(0, h - edge * 2)));
         }
         else
         {
-            g.Clear(Color.FromArgb(72, 42, 22));
+            dc.DrawRectangle(FlyoutChrome.B(255, 72, 42, 22), null, new Rect(0, 0, w, h));
         }
 
-        // 2. Crisp brushed-chrome outer rectangular trim framing the expanded CRT housing
-        var outerChrome = new Rectangle(WoodPad, WoodPad, sz.Width - WoodPad * 2, sz.Height - WoodPad * 2);
-        using (var chromeBrush = new LinearGradientBrush(outerChrome, Color.FromArgb(244, 243, 238), Color.FromArgb(146, 144, 138), 90f))
-            g.FillRectangle(chromeBrush, outerChrome);
-        using (var chromeRim = new Pen(Color.FromArgb(70, 68, 62), 1f))
-            g.DrawRectangle(chromeRim, outerChrome);
+        // 2. Outer brushed-chrome trim
+        var chromeRect = new Rect(WoodPad, WoodPad, Math.Max(10, w - WoodPad * 2), Math.Max(10, h - WoodPad * 2));
+        dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(244, 243, 238), Color.FromRgb(146, 144, 138), 90),
+            FlyoutChrome.P(255, 70, 68, 62, 1.0), chromeRect);
 
-        // 3. Dark satin CRT housing filling the entire outer chrome frame
-        Rectangle h = HousingBounds;
-        using (var housingBrush = new LinearGradientBrush(h, Color.FromArgb(30, 32, 35), Color.FromArgb(14, 16, 18), 90f))
-            g.FillRectangle(housingBrush, h);
-        using (var innerBevel = new Pen(Color.FromArgb(75, 255, 255, 255), 1f))
-            g.DrawRectangle(innerBevel, h.X + 0.5f, h.Y + 0.5f, h.Width - 1f, h.Height - 1f);
+        // 3. Dark satin CRT housing + recessed CRT lip
+        Rect hb = HousingBounds;
+        dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(30, 32, 35), Color.FromRgb(14, 16, 18), 90), null, hb);
 
-        // 4. Subtle sculpted CRT recessed lip around the curved video opening
-        Rectangle screen = ScreenBounds;
-        var recess = new RectangleF(screen.X - 3, screen.Y - 3, screen.Width + 6, screen.Height + 6);
-        using (GraphicsPath recPath = Rounded(recess, Math.Max(9f, screen.Height * ScreenCornerFrac + 2f)))
+        Rect sb = ScreenBounds;
+        double cornerR = Math.Max(8, sb.Height * ScreenCornerFrac);
+        var lipRect = new Rect(sb.X - 3, sb.Y - 3, sb.Width + 6, sb.Height + 6);
+        dc.DrawRoundedRectangle(Brushes.Black, FlyoutChrome.P(140, 88, 92, 98, 1.6), lipRect, cornerR + 2, cornerR + 2);
+
+        // 4. Right bezel '<' / '>' vertical bracket tab
+        if (_channels.Count > 0)
+            DrawEdgeChevron(dc, ChannelTabRect, _channelOpen ? ">" : "<", _hover == BezelHit.ChannelTab, _channelOpen, dpi);
+
+        // 5. Bottom-left | sliders | (+ | library | in standalone), centered | R O D A |, bottom-right | subs |
+        DrawBezelIconTab(dc, ControlsTabRect, _hover == BezelHit.ControlsTab, _controlOpen, DrawSlidersIcon);
+        if (_standalone)
+            DrawBezelIconTab(dc, LibraryTabRect, _hover == BezelHit.LibraryTab, false, DrawLibraryIcon);
+        FlyoutChrome.DrawBarMenu(dc, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, 11.5, dpi);
+        DrawBezelIconTab(dc, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive || _liveCaptionActive, DrawSubsIcon);
+
+        // 6. Transient OSD readout
+        if (!string.IsNullOrEmpty(_osdText))
         {
-            using var recFill = new SolidBrush(Color.FromArgb(8, 10, 12));
-            using var recEdge = new Pen(Color.FromArgb(55, 220, 224, 228), 1.1f);
-            g.FillPath(recFill, recPath);
-            g.DrawPath(recEdge, recPath);
+            Rect pTab = PlayerTabRect;
+            double leftStart = (_standalone ? LibraryTabRect.Right : ControlsTabRect.Right) + 10;
+            Rect box = _osdRight
+                ? new Rect(pTab.Right + 10, SubToggleRect.Top, Math.Max(20, SubToggleRect.Left - pTab.Right - 20), SubToggleRect.Height)
+                : new Rect(leftStart, ControlsTabRect.Top, Math.Max(20, pTab.Left - leftStart - 10), ControlsTabRect.Height);
+            var ft = new FormattedText(_osdText, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, FlyoutChrome.MonoBold, 10.5,
+                FlyoutChrome.B(255, 156, 242, 255), dpi)
+            {
+                MaxTextWidth = box.Width,
+                MaxLineCount = 1,
+                Trimming = TextTrimming.CharacterEllipsis,
+                TextAlignment = _osdRight ? TextAlignment.Right : TextAlignment.Left,
+            };
+            dc.DrawText(ft, new Point(box.Left, box.Top + (box.Height - ft.Height) / 2.0));
         }
-
-        return bmp;
     }
 
-    private static Bitmap? LoadPlate()
+    private static void DrawBezelIconTab(DrawingContext dc, Rect r, bool hover, bool active, Action<DrawingContext, double, double, Brush> drawGlyph)
     {
-        using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Fruor.Assets.tv-front.jpg");
-        if (stream == null) return null;
-        using var loaded = new Bitmap(stream);
-        return new Bitmap(loaded);
+        if (hover || active)
+            dc.DrawRectangle(active ? FlyoutChrome.B(85, 34, 118, 145) : FlyoutChrome.B(65, 255, 255, 255), null,
+                new Rect(r.X + 2, r.Y + 1, Math.Max(0, r.Width - 4), Math.Max(0, r.Height - 2)));
+        Pen barPen = active ? FlyoutChrome.P(245, 112, 232, 252, 1.3) : hover ? FlyoutChrome.P(230, 235, 240, 244, 1.3) : FlyoutChrome.P(165, 198, 194, 184, 1.3);
+        Brush ink = active ? FlyoutChrome.B(255, 214, 252, 255) : hover ? Brushes.White : FlyoutChrome.B(255, 238, 234, 224);
+        dc.DrawLine(barPen, new Point(r.Left + 2, r.Top + 3), new Point(r.Left + 2, r.Bottom - 3));
+        dc.DrawLine(barPen, new Point(r.Right - 2, r.Top + 3), new Point(r.Right - 2, r.Bottom - 3));
+        double cx = r.Left + r.Width / 2.0, cy = r.Top + r.Height / 2.0;
+        drawGlyph(dc, cx + 0.7, cy + 0.7, FlyoutChrome.B(180, 0, 0, 0));
+        drawGlyph(dc, cx, cy, ink);
     }
 
-    private static GraphicsPath Rounded(RectangleF r, float radius)
+    private static void DrawSlidersIcon(DrawingContext dc, double cx, double cy, Brush brush)
     {
-        float d = Math.Clamp(2 * radius, 1f, Math.Max(1f, Math.Min(r.Width, r.Height)));
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
+        var track = new Pen(brush, 1.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        var thumb = new Pen(brush, 2.0) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        double[] xs = [cx - 5, cx, cx + 5];
+        double[] ys = [cy - 1.5, cy + 2, cy - 2.2];
+        for (int i = 0; i < 3; i++)
+        {
+            dc.DrawLine(track, new Point(xs[i], cy - 5), new Point(xs[i], cy + 5));
+            dc.DrawLine(thumb, new Point(xs[i] - 1.8, ys[i]), new Point(xs[i] + 1.8, ys[i]));
+        }
+    }
+
+    private static void DrawLibraryIcon(DrawingContext dc, double cx, double cy, Brush brush)
+    {
+        var pen = new Pen(brush, 1.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+        var g = new StreamGeometry();
+        using (StreamGeometryContext ctx = g.Open())
+        {
+            ctx.BeginFigure(new Point(cx - 7.5, cy - 4.5), false, true);
+            ctx.LineTo(new Point(cx - 2.0, cy - 4.5), true, false);
+            ctx.LineTo(new Point(cx - 0.5, cy - 2.5), true, false);
+            ctx.LineTo(new Point(cx + 7.5, cy - 2.5), true, false);
+            ctx.LineTo(new Point(cx + 7.5, cy + 4.8), true, false);
+            ctx.LineTo(new Point(cx - 7.5, cy + 4.8), true, false);
+        }
+        g.Freeze();
+        dc.DrawGeometry(null, pen, g);
+    }
+
+    private static void DrawSubsIcon(DrawingContext dc, double cx, double cy, Brush brush)
+    {
+        var pen = new Pen(brush, 1.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        dc.DrawRectangle(null, pen, new Rect(cx - 7.5, cy - 5, 15, 10));
+        dc.DrawLine(pen, new Point(cx - 5, cy + 0.6), new Point(cx + 0.5, cy + 0.6));
+        dc.DrawLine(pen, new Point(cx + 2.5, cy + 0.6), new Point(cx + 5, cy + 0.6));
+        dc.DrawLine(pen, new Point(cx - 5, cy + 3), new Point(cx - 1.8, cy + 3));
+        dc.DrawLine(pen, new Point(cx + 0.2, cy + 3), new Point(cx + 5, cy + 3));
+    }
+
+    private static void DrawEdgeChevron(DrawingContext dc, Rect r, string glyph, bool hover, bool active, double dpi)
+    {
+        Pen barPen = active ? FlyoutChrome.P(240, 112, 232, 252, 1.2) : hover ? FlyoutChrome.P(220, 235, 240, 244, 1.2) : FlyoutChrome.P(135, 178, 174, 164, 1.2);
+        Brush txtBrush = active ? FlyoutChrome.B(255, 224, 252, 255) : hover ? Brushes.White : FlyoutChrome.B(255, 220, 218, 210);
+        dc.DrawLine(barPen, new Point(r.Left + 4, r.Top + 4), new Point(r.Right - 4, r.Top + 4));
+        dc.DrawLine(barPen, new Point(r.Left + 4, r.Bottom - 4), new Point(r.Right - 4, r.Bottom - 4));
+        var ft = new FormattedText(glyph, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, FlyoutChrome.UiBold, 13, txtBrush, dpi);
+        dc.DrawText(ft, new Point(r.Left + (r.Width - ft.Width) / 2.0, r.Top + (r.Height - ft.Height) / 2.0));
+    }
+
+    private static BitmapImage? LoadPlate()
+    {
+        try
+        {
+            using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Fruor.Assets.tv-front.jpg");
+            if (stream == null) return null;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = stream;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch { return null; }
+    }
+
+    private static CroppedBitmap[]? SlicePlate(BitmapImage? plate)
+    {
+        if (plate == null) return null;
+        int fw = plate.PixelWidth, fh = plate.PixelHeight, e = 58;
+        if (fw <= e * 2 || fh <= e * 2) return null;
+        CroppedBitmap Slice(int x, int y, int w, int h)
+        {
+            var cb = new CroppedBitmap(plate, new Int32Rect(x, y, w, h));
+            cb.Freeze();
+            return cb;
+        }
+        return
+        [
+            Slice(0, 0, e, e),
+            Slice(fw - e, 0, e, e),
+            Slice(0, fh - e, e, e),
+            Slice(fw - e, fh - e, e, e),
+            Slice(e, 0, fw - e * 2, e),
+            Slice(e, fh - e, fw - e * 2, e),
+            Slice(0, e, e, fh - e * 2),
+            Slice(fw - e, e, e, fh - e * 2),
+        ];
+    }
+
+    private sealed class CabinetCanvas : FrameworkElement
+    {
+        private readonly Action<DrawingContext, double, double> _render;
+        public CabinetCanvas(Action<DrawingContext, double, double> render)
+        {
+            _render = render;
+            RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
+        }
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (ActualWidth > 0 && ActualHeight > 0)
+                _render(dc, ActualWidth, ActualHeight);
+        }
     }
 }

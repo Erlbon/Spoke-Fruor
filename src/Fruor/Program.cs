@@ -1,8 +1,9 @@
-// Spoke-Fruor (fruor.exe): runs either as a standalone 1968 walnut TV & media Spoke (no arguments, or direct media
-// file/URL arguments) or in Roda deck pipe mode (`fruor.exe --vlc <folder with libvlc.dll>`), where commands arrive
-// as JSON lines on standard input and events leave on standard output (README.md).
+// Spoke-Fruor (fruor.exe): pure WPF + Roda-Look 1968 walnut TV & media Spoke.
+// Runs standalone (no arguments or media files/URLs) or in Roda deck pipe mode (`fruor.exe --vlc <folder>`).
 using System.Text;
 using System.Text.Json;
+using System.Windows;
+using Microsoft.Win32;
 
 namespace Fruor;
 
@@ -59,10 +60,9 @@ internal static class Program
             return 1;
         }
 
-        ApplicationConfiguration.Initialize();
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var window = new VideoWindow(standalone: false);
-        _ = window.Handle;
-        nint surface = window.Picture;   // made now, on this thread, so libVLC has somewhere to draw before it is shown
+        nint surface = window.Picture;
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
             window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs, window.SetEpg,
@@ -90,7 +90,7 @@ internal static class Program
         {
             try { player.Run(); }
             catch (Exception ex) { Write(JsonSerializer.Serialize(new { @event = "error", text = ex.Message })); }
-            window.BeginInvoke(Application.ExitThread);
+            app.Dispatcher.BeginInvoke(() => { window.ShutdownNow(); app.Shutdown(0); });
         }) { IsBackground = true, Name = "player" };
         playing.SetApartmentState(ApartmentState.MTA);
 
@@ -110,27 +110,27 @@ internal static class Program
 
         playing.Start();
         reading.Start();
-        Application.Run();
+        app.Run();
         return 0;
     }
 
     private static int RunStandalone(string[] args)
     {
-        ApplicationConfiguration.Initialize();
+        var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
 
         string? vlcDir = FruorStore.FindVlcFolder();
         if (vlcDir == null)
         {
-            DialogResult pick = MessageBox.Show(
+            MessageBoxResult pick = MessageBox.Show(
                 "Spoke-Fruor needs VLC (libvlc.dll) to play video and streams.\n\nInstall VLC in Roda's Spokes page, or click Yes to locate your VLC folder now.",
                 "Spoke-Fruor",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Information);
-            if (pick == DialogResult.Yes)
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Information);
+            if (pick == MessageBoxResult.Yes)
             {
-                using var dlg = new FolderBrowserDialog { Description = "Select the folder containing libvlc.dll" };
-                if (dlg.ShowDialog() == DialogResult.OK && File.Exists(Path.Combine(dlg.SelectedPath, "libvlc.dll")))
-                    vlcDir = dlg.SelectedPath;
+                var dlg = new OpenFolderDialog { Title = "Select the folder containing libvlc.dll" };
+                if (dlg.ShowDialog() == true && File.Exists(Path.Combine(dlg.FolderName, "libvlc.dll")))
+                    vlcDir = dlg.FolderName;
             }
             if (vlcDir == null) return 1;
         }
@@ -138,12 +138,11 @@ internal static class Program
         try { LibVlc.Load(vlcDir); }
         catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or FileNotFoundException)
         {
-            MessageBox.Show("VLC's engine could not be loaded:\n\n" + ex.Message, "Spoke-Fruor", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("VLC's engine could not be loaded:\n\n" + ex.Message, "Spoke-Fruor", MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;
         }
 
         var window = new VideoWindow(standalone: true);
-        _ = window.Handle;
         nint surface = window.Picture;
 
         StandaloneSession? session = null;
@@ -155,8 +154,7 @@ internal static class Program
             idx =>
             {
                 window.SetChannelIndex(idx);
-                if (session != null && !window.IsDisposed && window.IsHandleCreated)
-                    window.BeginInvoke(() => session.OnChannelIndex(idx));
+                if (session != null) window.Dispatcher.BeginInvoke(() => session.OnChannelIndex(idx));
             },
             window.SetChannels,
             window.ShowOsd,
@@ -165,14 +163,14 @@ internal static class Program
             (playing, paused, title, pos, len, seekable) =>
             {
                 window.SetPlaybackState(playing, paused, title, pos, len, seekable);
-                if (session != null && !window.IsDisposed && window.IsHandleCreated)
-                    window.BeginInvoke(() => session.OnPlaybackProgress(pos, len, seekable));
+                if (session != null) window.Dispatcher.BeginInvoke(() => session.OnPlaybackProgress(pos, len, seekable));
             },
             window.SetFavState,
             window.SetTvPrefs,
             window.SetEpg,
             window.SetMusicStage,
             window.SetTrackerStage,
+            window.SetLiveCaption,
             soundFontPath: FruorStore.FindSoundFont(),
             showMusicCrt: true,
             ytDlpPath: WebChannelClient.FindYtDlp());
@@ -182,10 +180,10 @@ internal static class Program
         LibraryDialog? openLib = null;
         void OpenLibrary()
         {
-            if (openLib is { IsDisposed: false }) { openLib.Activate(); return; }
-            openLib = new LibraryDialog(session);
-            openLib.FormClosed += (_, _) => openLib = null;
-            openLib.Show(window);
+            if (openLib is { IsLoaded: true }) { openLib.Activate(); return; }
+            openLib = new LibraryDialog(session) { Owner = window };
+            openLib.Closed += (_, _) => openLib = null;
+            openLib.Show();
         }
 
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
@@ -215,7 +213,7 @@ internal static class Program
         playing.SetApartmentState(ApartmentState.MTA);
         playing.Start();
 
-        window.Shown += async (_, _) =>
+        window.ContentRendered += async (_, _) =>
         {
             session.ApplySavedTvPrefs();
             string[] mediaArgs = args.Where(a => !string.IsNullOrWhiteSpace(a) && !a.StartsWith('-')).ToArray();
@@ -230,7 +228,7 @@ internal static class Program
             OpenLibrary();
         };
 
-        Application.Run(window);
+        app.Run(window);
         player.Send(new Command("quit"));
         playing.Join(1500);
         return 0;

@@ -1,133 +1,115 @@
-// Click-through per-pixel-alpha CRT live captions overlay floating cleanly over libVLC video (windowed & fullscreen).
-// Renders the trailing 1-2 wrapped lines in classic high-contrast TV subtitle typography inside a dark translucent glass pill.
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
+// Click-through WPF CRT live captions overlay floating cleanly over libVLC video (windowed & fullscreen).
+// Renders the trailing 1-2 wrapped lines in crisp TV subtitle typography inside a dark translucent glass pill.
+using System.Globalization;
+using System.Windows;
+using System.Windows.Media;
 
 namespace Fruor;
 
-internal sealed class CaptionOverlay : LayeredFlyout
+internal sealed class CaptionOverlay(Window owner) : CrtOverlayWindow(owner, clickThrough: true)
 {
-    private const int WsExTransparent = 0x00000020;
+    private static readonly Typeface CaptionType = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Typeface BadgeType = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+    private static readonly Brush PillBg = BrushOf(196, 10, 12, 16);
+    private static readonly Pen PillBorder = PenOf(64, 210, 224, 238, 1.0);
+    private static readonly Brush BadgeFill = BrushOf(52, 82, 214, 240);
+    private static readonly Pen BadgeBorder = PenOf(130, 118, 224, 245, 1.0);
+    private static readonly Brush BadgeFg = BrushOf(240, 166, 238, 255);
+    private static readonly Brush TextShadow = BrushOf(215, 0, 0, 0);
+    private static readonly Brush TextFg = BrushOf(250, 250, 248, 242);
 
     private string _text = "";
     private string? _badge;
-    private float _cornerRadius = 12f;
-
-    public CaptionOverlay(Form owner) : base(owner) { }
-
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            CreateParams cp = base.CreateParams;
-            cp.ExStyle |= WsExTransparent;
-            return cp;
-        }
-    }
+    private double _cornerRadius = 12;
 
     public bool HasCaption => !string.IsNullOrWhiteSpace(_text);
 
     public void SetCaption(string? text, string? badge)
     {
         string clean = (text ?? "").Trim();
-        if (clean == _text && badge == _badge) return;
+        string? b = string.IsNullOrWhiteSpace(badge) ? null : badge.Trim();
+        if (clean == _text && b == _badge) return;
         _text = clean;
-        _badge = string.IsNullOrWhiteSpace(badge) ? null : badge.Trim();
-        if (Visible) Redraw();
+        _badge = b;
+        if (IsVisible) Redraw();
     }
 
-    public void SyncBounds(Rectangle crtRectOnDesktop, float cornerRadius)
+    public void SyncBounds(Rect crtDipRect, double cornerRadius)
     {
-        bool changed = Math.Abs(_cornerRadius - cornerRadius) > 0.5f || Bounds != crtRectOnDesktop;
+        bool changed = Math.Abs(_cornerRadius - cornerRadius) > 0.25;
         _cornerRadius = cornerRadius;
-        if (crtRectOnDesktop.Width <= 0 || crtRectOnDesktop.Height <= 0) return;
-        if (Bounds != crtRectOnDesktop) Bounds = crtRectOnDesktop;
-        else if (changed && Visible) Redraw();
+        SyncRect(crtDipRect);
+        if (changed && IsVisible) Redraw();
     }
 
-    protected override void RenderSurface(Graphics g)
+    protected override void RenderSurface(DrawingContext dc, double width, double height)
     {
-        if (Width <= 0 || Height <= 0 || string.IsNullOrWhiteSpace(_text)) return;
+        if (string.IsNullOrWhiteSpace(_text)) return;
 
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (_cornerRadius > 0.5)
+            dc.PushClip(RoundedRect(new Rect(0, 0, width, height), _cornerRadius));
 
-        using GraphicsPath? clip = _cornerRadius > 0.5f
-            ? Rounded(new RectangleF(0, 0, Width, Height), _cornerRadius)
-            : null;
-        if (clip != null) g.SetClip(clip);
+        double fontSize = Math.Clamp(height * 0.036, 13.5, 34.0);
+        double maxTextW = Math.Max(180, width * 0.80);
+        double padX = Math.Clamp(fontSize * 0.72, 10, 24);
+        double padY = Math.Clamp(fontSize * 0.38, 6, 14);
+        double bottomMargin = Math.Clamp(height * 0.065, 18, 68);
 
-        // Scale typography smoothly with CRT height (readable on both compact desktop TV and 1440p/4K fullscreen)
-        float fontSize = Math.Clamp(Height * 0.036f, 13.5f, 34f);
-        float maxTextW = Math.Max(180f, Width * 0.80f);
-        float padX = Math.Clamp(fontSize * 0.72f, 10f, 24f);
-        float padY = Math.Clamp(fontSize * 0.38f, 6f, 14f);
-        float bottomMargin = Math.Clamp(Height * 0.065f, 18f, 68f);
-
-        using var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
-        List<string> lines = TailWrappedLines(g, font, _text, maxTextW, maxLines: 2);
-        if (lines.Count == 0) return;
-
-        string display = string.Join("\n", lines);
-        using var sf = new StringFormat(StringFormatFlags.NoClip)
+        List<string> lines = TailWrappedLines(_text, fontSize, maxTextW, dpi, maxLines: 2);
+        if (lines.Count > 0)
         {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center,
-        };
+            string display = string.Join("\n", lines);
+            var ftFg = new FormattedText(display, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, CaptionType, fontSize, TextFg, dpi)
+            {
+                TextAlignment = TextAlignment.Center,
+                MaxTextWidth = maxTextW,
+            };
+            var ftShadow = new FormattedText(display, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, CaptionType, fontSize, TextShadow, dpi)
+            {
+                TextAlignment = TextAlignment.Center,
+                MaxTextWidth = maxTextW,
+            };
 
-        SizeF measured = g.MeasureString(display, font, new SizeF(maxTextW + 8f, Height * 0.4f), sf);
-        float badgeW = 0f;
-        float badgeH = 0f;
-        using var badgeFont = new Font("Segoe UI", Math.Max(9.5f, fontSize * 0.46f), FontStyle.Bold, GraphicsUnit.Pixel);
-        if (_badge != null)
-        {
-            SizeF bs = g.MeasureString(_badge, badgeFont);
-            badgeW = bs.Width + 10f;
-            badgeH = bs.Height + 2f;
+            FormattedText? badgeFt = null;
+            double badgeW = 0, badgeH = 0;
+            if (_badge != null)
+            {
+                badgeFt = new FormattedText(_badge, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, BadgeType, Math.Max(9.5, fontSize * 0.46), BadgeFg, dpi);
+                badgeW = badgeFt.Width + 10;
+                badgeH = badgeFt.Height + 4;
+            }
+
+            double contentW = Math.Min(maxTextW, ftFg.WidthIncludingTrailingWhitespace);
+            double boxW = Math.Min(width - 24, contentW + padX * 2 + (badgeW > 0 ? badgeW + 10 : 0));
+            double boxH = ftFg.Height + padY * 2;
+            double boxX = (width - boxW) / 2.0;
+            double boxY = Math.Max(12, height - bottomMargin - boxH);
+            var pill = new Rect(boxX, boxY, boxW, boxH);
+
+            dc.DrawGeometry(PillBg, PillBorder, RoundedRect(pill, Math.Min(10, boxH * 0.28)));
+
+            double textAreaLeft = boxX + padX;
+            if (badgeFt != null)
+            {
+                var bRect = new Rect(boxX + padX * 0.7, boxY + (boxH - badgeH) / 2.0, badgeW, badgeH);
+                dc.DrawGeometry(BadgeFill, BadgeBorder, RoundedRect(bRect, 4));
+                dc.DrawText(badgeFt, new Point(bRect.Left + (badgeW - badgeFt.Width) / 2.0, bRect.Top + (badgeH - badgeFt.Height) / 2.0));
+                textAreaLeft = bRect.Right + 10;
+            }
+
+            double textAreaW = Math.Max(40, pill.Right - padX - textAreaLeft);
+            ftFg.MaxTextWidth = textAreaW;
+            ftShadow.MaxTextWidth = textAreaW;
+            double ty = boxY + (boxH - ftFg.Height) / 2.0;
+            dc.DrawText(ftShadow, new Point(textAreaLeft + 1.5, ty + 1.5));
+            dc.DrawText(ftFg, new Point(textAreaLeft, ty));
         }
 
-        float boxW = Math.Min(Width - 24f, measured.Width + padX * 2f + (badgeW > 0 ? badgeW + 8f : 0f));
-        float boxH = measured.Height + padY * 2f;
-        float boxX = (Width - boxW) / 2f;
-        float boxY = Math.Max(12f, Height - bottomMargin - boxH);
-        var pill = new RectangleF(boxX, boxY, boxW, boxH);
-
-        // Dark translucent CRT subtitle glass pill with subtle warm rim
-        using (GraphicsPath pillPath = Rounded(pill, Math.Min(10f, boxH * 0.28f)))
-        {
-            using var bg = new SolidBrush(Color.FromArgb(196, 10, 12, 16));
-            g.FillPath(bg, pillPath);
-            using var border = new Pen(Color.FromArgb(60, 210, 224, 238), 1f);
-            g.DrawPath(border, pillPath);
-        }
-
-        float textLeft = boxX + padX;
-        if (_badge != null)
-        {
-            float bx = boxX + padX * 0.7f;
-            float by = boxY + (boxH - badgeH) / 2f;
-            var bRect = new RectangleF(bx, by, badgeW, badgeH);
-            using GraphicsPath bp = Rounded(bRect, 4f);
-            using var bFill = new SolidBrush(Color.FromArgb(52, 82, 214, 240));
-            using var bBorder = new Pen(Color.FromArgb(130, 118, 224, 245), 1f);
-            using var bText = new SolidBrush(Color.FromArgb(240, 166, 238, 255));
-            using var bSf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.FillPath(bFill, bp);
-            g.DrawPath(bBorder, bp);
-            g.DrawString(_badge, badgeFont, bText, bRect, bSf);
-            textLeft = bRect.Right + 8f;
-        }
-
-        var textRect = new RectangleF(textLeft, boxY + padY * 0.85f, Math.Max(40f, pill.Right - padX - textLeft), boxH - padY * 1.7f);
-        var shadowRect = new RectangleF(textRect.X + 1.5f, textRect.Y + 1.5f, textRect.Width, textRect.Height);
-
-        using var shadow = new SolidBrush(Color.FromArgb(215, 0, 0, 0));
-        using var fg = new SolidBrush(Color.FromArgb(250, 250, 248, 242));
-        g.DrawString(display, font, shadow, shadowRect, sf);
-        g.DrawString(display, font, fg, textRect, sf);
+        if (_cornerRadius > 0.5) dc.Pop();
     }
 
-    private static List<string> TailWrappedLines(Graphics g, Font font, string text, float maxWidth, int maxLines)
+    private static List<string> TailWrappedLines(string text, double fontSize, double maxWidth, double dpi, int maxLines)
     {
         string[] words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         var lines = new List<string>();
@@ -135,31 +117,16 @@ internal sealed class CaptionOverlay : LayeredFlyout
         foreach (string w in words)
         {
             string candidate = current.Length == 0 ? w : $"{current} {w}";
-            if (current.Length > 0 && g.MeasureString(candidate, font).Width > maxWidth)
+            var probe = new FormattedText(candidate, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, CaptionType, fontSize, Brushes.White, dpi);
+            if (current.Length > 0 && probe.Width > maxWidth)
             {
                 lines.Add(current);
                 current = w;
             }
-            else
-            {
-                current = candidate;
-            }
+            else current = candidate;
         }
         if (current.Length > 0) lines.Add(current);
-        if (lines.Count > maxLines)
-            lines = lines.GetRange(lines.Count - maxLines, maxLines);
+        if (lines.Count > maxLines) lines = lines.GetRange(lines.Count - maxLines, maxLines);
         return lines;
-    }
-
-    private static GraphicsPath Rounded(RectangleF r, float radius)
-    {
-        float d = Math.Clamp(2 * radius, 1f, Math.Max(1f, Math.Min(r.Width, r.Height)));
-        var path = new GraphicsPath();
-        path.AddArc(r.X, r.Y, d, d, 180, 90);
-        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        path.CloseFigure();
-        return path;
     }
 }

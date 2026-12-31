@@ -1,24 +1,34 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- fruor.exe: plays what Roda's deck asks for, with VLC's engine (libVLC). No VLC code is in here or shipped with it:
-       libvlc.dll is loaded from the folder named on the command line. -->
+  <!-- fruor.exe: standalone 1968 walnut TV & media Spoke and Roda deck player (WPF + Roda-Look + libVLC).
+       No VLC code is in here or shipped with it: libvlc.dll is loaded from the folder named on the command line. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <AssemblyName>fruor</AssemblyName>
     <RootNamespace>Fruor</RootNamespace>
-    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <!-- Self-contained, so fruor.exe runs beside Roda.exe on Roda's own runtime, on a PC without a .NET install. -->
     <SelfContained Condition="'$(SelfContained)' == ''">true</SelfContained>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(SelfContained)' != 'true'">
+    <AppHostDotNetSearch>AppRelative;Global</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>..\DotNet</AppHostRelativeDotNet>
+  </PropertyGroup>
+
   <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
     <EmbeddedResource Include="Assets\tv-front.jpg" />
     <Content Include="native\win-x64\libopenmpt.dll" Condition="Exists('native\win-x64\libopenmpt.dll')">
       <Link>libopenmpt.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
+
+  <Import Project="..\..\Roda-Look\Roda-Look.props" />
 
 </Project>

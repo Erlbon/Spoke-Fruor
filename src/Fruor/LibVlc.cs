@@ -44,11 +44,21 @@ internal static class LibVlc
             args.Add("--audio-replay-gain-preamp=0");
             args.Add("--audio-replay-gain-default=-4");
         }
-        return args.Count == 0 ? libvlc_new(0, 0) : libvlc_new(args.Count, args.ToArray());
+        if (args.Count == 0) return libvlc_new(0, 0);
+        nint[] ptrs = new nint[args.Count];
+        try
+        {
+            for (int i = 0; i < args.Count; i++) ptrs[i] = Marshal.StringToCoTaskMemUTF8(args[i]);
+            return libvlc_new_argv(ptrs.Length, ptrs);
+        }
+        finally
+        {
+            foreach (nint p in ptrs) if (p != 0) Marshal.FreeCoTaskMem(p);
+        }
     }
 
     [DllImport(Lib)] public static extern nint libvlc_new(int argc, nint argv);
-    [DllImport(Lib)] private static extern nint libvlc_new(int argc, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPUTF8Str)] string[] argv);
+    [DllImport(Lib, EntryPoint = "libvlc_new")] private static extern nint libvlc_new_argv(int argc, nint[] argv);
     [DllImport(Lib)] public static extern void libvlc_release(nint instance);
     [DllImport(Lib)] public static extern void libvlc_free(nint pointer);
     [DllImport(Lib)] public static extern nint libvlc_media_new_location(nint instance, [MarshalAs(UnmanagedType.LPUTF8Str)] string mrl);

@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Media.Imaging;
 
 namespace Fruor;
 
@@ -25,7 +26,7 @@ internal static partial class MusicMetadata
     [GeneratedRegex(@"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]", RegexOptions.Compiled)]
     private static partial Regex LrcTimeRegex();
 
-    public static Bitmap? LoadAlbumArt(string? mediaSource, string? vlcArtworkUrl)
+    public static BitmapImage? LoadAlbumArt(string? mediaSource, string? vlcArtworkUrl)
     {
         // 1. Folder artwork next to local audio file (folder.jpg, cover.jpg, front.jpg, etc.)
         if (!string.IsNullOrWhiteSpace(mediaSource) && !mediaSource.Contains("://"))
@@ -55,9 +56,7 @@ internal static partial class MusicMetadata
                     if (resp.IsSuccessStatusCode)
                     {
                         byte[] bytes = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-                        using var ms = new MemoryStream(bytes);
-                        using var img = Image.FromStream(ms);
-                        return new Bitmap(img);
+                        return DecodeBitmap(bytes);
                     }
                 }
                 catch { }
@@ -66,14 +65,24 @@ internal static partial class MusicMetadata
         return null;
     }
 
-    private static Bitmap? TryLoadBitmap(string filePath)
+    private static BitmapImage? TryLoadBitmap(string filePath)
+    {
+        try { return DecodeBitmap(File.ReadAllBytes(filePath)); }
+        catch { return null; }
+    }
+
+    private static BitmapImage? DecodeBitmap(byte[] bytes)
     {
         try
         {
-            byte[] bytes = File.ReadAllBytes(filePath);
             using var ms = new MemoryStream(bytes);
-            using var img = Image.FromStream(ms);
-            return new Bitmap(img);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
         }
         catch { return null; }
     }
