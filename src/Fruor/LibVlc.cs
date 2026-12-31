@@ -124,6 +124,15 @@ internal static class LibVlc
     [DllImport(Lib)] public static extern int libvlc_video_set_spu(nint player, int spu);
     [DllImport(Lib)] private static extern nint libvlc_video_get_spu_description(nint player);
     [DllImport(Lib)] private static extern void libvlc_track_description_list_release(nint list);
+    [DllImport(Lib)] public static extern int libvlc_media_player_add_slave(nint player, uint type, [MarshalAs(UnmanagedType.LPUTF8Str)] string uri, [MarshalAs(UnmanagedType.I1)] bool select);
+
+    /// <summary>Attaches and activates a local subtitle file (.srt/.ass/.vtt) on the currently playing media.</summary>
+    public static bool AddSubtitleFile(nint player, string path)
+    {
+        if (player == 0 || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        string uri = new Uri(Path.GetFullPath(path)).AbsoluteUri;
+        return libvlc_media_player_add_slave(player, 0 /* libvlc_media_slave_type_subtitle */, uri, true) == 0;
+    }
     [DllImport(Lib)] public static extern int libvlc_audio_get_volume(nint player);
     [DllImport(Lib)] public static extern int libvlc_audio_set_volume(nint player, int volume);
     [DllImport(Lib)] public static extern int libvlc_audio_get_mute(nint player);

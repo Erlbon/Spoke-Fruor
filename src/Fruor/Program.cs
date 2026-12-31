@@ -66,7 +66,7 @@ internal static class Program
 
         var player = new Player(surface, window.ShowPicture, () => window.CropRatio, Write,
             window.SetChannelIndex, window.SetChannels, window.ShowOsd, window.SetMuted, window.SetSubsActive, window.SetPlaybackState, window.SetFavState, window.SetTvPrefs, window.SetEpg,
-            window.SetMusicStage, window.SetTrackerStage, soundFontPath: soundFont, showMusicCrt: false, loudnessNorm: loudnessNorm, ytDlpPath: ytDlpPath);
+            window.SetMusicStage, window.SetTrackerStage, window.SetLiveCaption, soundFontPath: soundFont, showMusicCrt: false, loudnessNorm: loudnessNorm, ytDlpPath: ytDlpPath);
         window.Closed += () => player.Send(new Command("stop"));
         window.PlayPauseRequested += () => player.Send(new Command("playpause"));
         window.StopRequested += () => player.Send(new Command("stop"));
@@ -78,6 +78,8 @@ internal static class Program
         window.VolumeChanged += v => player.Send(new Command("volume", Volume: v));
         window.MuteRequested += () => player.Send(new Command("mute"));
         window.SubtitlesRequested += () => player.Send(new Command("subtitles"));
+        window.AiCaptionsRequested += mode => Write(JsonSerializer.Serialize(new { @event = "aicaptions", mode }));
+        window.GenerateSrtRequested += mode => Write(JsonSerializer.Serialize(new { @event = "generatesrt", mode }));
         window.TrackerActionRequested += (act, ch) => player.Send(new Command("tracker", Drive: act, Index: ch));
         window.SleepTimerRequested += mins => player.Send(new Command("sleep", Seconds: mins * 60));
         window.FavToggleRequested += () => Write("{\"event\":\"favtoggle\"}");

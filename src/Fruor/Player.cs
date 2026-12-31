@@ -26,6 +26,7 @@ internal sealed class Player
     private readonly Action<IReadOnlyList<EpgItem>>? _epgLoaded;
     private readonly Action<MusicStageState?>? _musicChanged;
     private readonly Action<TrackerSnapshot?>? _trackerChanged;
+    private readonly Action<string?, string?>? _liveCaptionChanged;
     private readonly Action<string>? _osd;
     private readonly Action<string> _write;
     private readonly bool _loudnessNorm;
@@ -61,6 +62,7 @@ internal sealed class Player
         Action<IReadOnlyList<EpgItem>>? epgLoaded = null,
         Action<MusicStageState?>? musicChanged = null,
         Action<TrackerSnapshot?>? trackerChanged = null,
+        Action<string?, string?>? liveCaptionChanged = null,
         string? soundFontPath = null,
         bool showMusicCrt = false,
         bool loudnessNorm = true,
@@ -85,6 +87,7 @@ internal sealed class Player
         _epgLoaded = epgLoaded;
         _musicChanged = musicChanged;
         _trackerChanged = trackerChanged;
+        _liveCaptionChanged = liveCaptionChanged;
     }
 
     public void Send(Command command) => _commands.Add(command);
@@ -260,6 +263,23 @@ internal sealed class Player
                 break;
             case "subtitles":
                 CycleSubtitles();
+                break;
+            case "livecaption":
+                _liveCaptionChanged?.Invoke(c.Drive, c.Preset);
+                break;
+            case "addsub" when !string.IsNullOrWhiteSpace(c.Drive):
+                if (LibVlc.AddSubtitleFile(_player, c.Drive))
+                {
+                    _subsChanged?.Invoke(true);
+                    _osd?.Invoke($"SUB: {Path.GetFileName(c.Drive)}");
+                }
+                else
+                {
+                    _osd?.Invoke("COULD NOT LOAD SUB");
+                }
+                break;
+            case "osd" when !string.IsNullOrWhiteSpace(c.Drive):
+                _osd?.Invoke(c.Drive);
                 break;
             case "favstate":
                 _favStateChanged?.Invoke(c.FavMode == true, c.Starred == true);

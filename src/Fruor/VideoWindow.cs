@@ -55,6 +55,7 @@ internal sealed class VideoWindow : Form
     private readonly PlayerFlyout _playerFlyout;
     private readonly CrtWarmupOverlay _crtOverlay;
     private readonly ScanlinesOverlay _scanlinesOverlay;
+    private readonly CaptionOverlay _captionOverlay;
     private readonly ToolTip _tip = new() { InitialDelay = 250, ReshowDelay = 120 };
     private readonly System.Windows.Forms.Timer _osdTimer = new() { Interval = 1800 };
 
@@ -67,6 +68,7 @@ internal sealed class VideoWindow : Form
     private bool _controlOpen;
     private bool _playerOpen;
     private bool _subsActive;
+    private bool _liveCaptionActive;
     private bool _scanlines;
     private bool _crtSoundsEnabled = true;
     private bool _hotkeysRegistered;
@@ -96,6 +98,8 @@ internal sealed class VideoWindow : Form
     public event Action<int>? VolumeChanged;
     public event Action? MuteRequested;
     public event Action? SubtitlesRequested;
+    public event Action<string>? AiCaptionsRequested;
+    public event Action<string>? GenerateSrtRequested;
     public event Action? FavToggleRequested;
     public event Action? FavModeRequested;
     public event Action? LibraryRequested;
@@ -147,6 +151,7 @@ internal sealed class VideoWindow : Form
 
         _crtOverlay = new CrtWarmupOverlay(this);
         _scanlinesOverlay = new ScanlinesOverlay(this);
+        _captionOverlay = new CaptionOverlay(this);
 
         var menu = new ContextMenuStrip();
         _fullItem.Click += (_, _) => ToggleFullscreen();
@@ -177,6 +182,26 @@ internal sealed class VideoWindow : Form
         plyItem.Click += (_, _) => TogglePlayerFlyout();
         var subItem = new ToolStripMenuItem("Cycle subtitles");
         subItem.Click += (_, _) => SubtitlesRequested?.Invoke();
+        ToolStripMenuItem? aiMenu = null;
+        if (!_standalone)
+        {
+            aiMenu = new ToolStripMenuItem("AI Captions (Whisper)");
+            var aiNo = new ToolStripMenuItem("Live captions — Norwegian (W)");
+            aiNo.Click += (_, _) => AiCaptionsRequested?.Invoke("no");
+            var aiEn = new ToolStripMenuItem("Live captions — English");
+            aiEn.Click += (_, _) => AiCaptionsRequested?.Invoke("en");
+            var aiTr = new ToolStripMenuItem("Live captions — Translate to English");
+            aiTr.Click += (_, _) => AiCaptionsRequested?.Invoke("translate");
+            var aiOff = new ToolStripMenuItem("Live captions — Off");
+            aiOff.Click += (_, _) => AiCaptionsRequested?.Invoke("off");
+            var srtNo = new ToolStripMenuItem("Generate .srt file — Norwegian");
+            srtNo.Click += (_, _) => GenerateSrtRequested?.Invoke("no");
+            var srtEn = new ToolStripMenuItem("Generate .srt file — English");
+            srtEn.Click += (_, _) => GenerateSrtRequested?.Invoke("en");
+            var srtTr = new ToolStripMenuItem("Generate .srt file — Translate to English");
+            srtTr.Click += (_, _) => GenerateSrtRequested?.Invoke("translate");
+            aiMenu.DropDownItems.AddRange([aiNo, aiEn, aiTr, aiOff, new ToolStripSeparator(), srtNo, srtEn, srtTr]);
+        }
         var resetPic = new ToolStripMenuItem("Reset picture");
         resetPic.Click += (_, _) => { _controlFlyout.ResetPicture(); ShowOsd("PICTURE RESET"); };
         var closeItem = new ToolStripMenuItem(_standalone ? "Exit" : "Close TV");
@@ -188,7 +213,9 @@ internal sealed class VideoWindow : Form
             menu.Items.Add(libItem);
             menu.Items.Add(new ToolStripSeparator());
         }
-        menu.Items.AddRange([_fullItem, _fillItem, _scanlinesItem, _glowGrilleItem, _crtSoundsItem, sleepMenu, new ToolStripSeparator(), chItem, guideItem, ctlItem, plyItem, subItem, resetPic, new ToolStripSeparator(), closeItem]);
+        menu.Items.AddRange([_fullItem, _fillItem, _scanlinesItem, _glowGrilleItem, _crtSoundsItem, sleepMenu, new ToolStripSeparator(), chItem, guideItem, ctlItem, plyItem, subItem]);
+        if (aiMenu != null) menu.Items.Add(aiMenu);
+        menu.Items.AddRange([resetPic, new ToolStripSeparator(), closeItem]);
 
         ContextMenuStrip = menu;
         _picture.ContextMenuStrip = menu;
@@ -300,6 +327,7 @@ internal sealed class VideoWindow : Form
         if (!Visible || WindowState == FormWindowState.Minimized) { onFinished(); return; }
         CrtSounds.PlayPowerOff(_crtSoundsEnabled);
         if (_scanlinesOverlay.Visible) _scanlinesOverlay.Hide();
+        if (_captionOverlay.Visible) _captionOverlay.Hide();
         var (rect, radius) = CrtOverlayGeometry();
         _crtOverlay.PlayOff(rect, radius, onFinished);
     }
@@ -399,6 +427,15 @@ internal sealed class VideoWindow : Form
         Invalidate();
     });
 
+    public void SetLiveCaption(string? text, string? badge) => BeginInvoke(() =>
+    {
+        bool hasBadge = !string.IsNullOrWhiteSpace(badge);
+        _liveCaptionActive = hasBadge || !string.IsNullOrWhiteSpace(text);
+        _captionOverlay.SetCaption(text, badge);
+        SyncCaptionOverlay();
+        Invalidate();
+    });
+
     public void ShowOsd(string text) => BeginInvoke(() =>
     {
         _osdText = text;
@@ -423,6 +460,24 @@ internal sealed class VideoWindow : Form
         if (_controlFlyout?.Visible == true) _controlFlyout.Hide();
         if (_playerFlyout?.Visible == true) _playerFlyout.Hide();
         if (_scanlinesOverlay?.Visible == true) _scanlinesOverlay.Hide();
+        if (_captionOverlay?.Visible == true && (!Visible || WindowState == FormWindowState.Minimized || _crtOverlay?.IsPoweringOff == true))
+            _captionOverlay.Hide();
+    }
+
+    private void SyncCaptionOverlay()
+    {
+        if (_captionOverlay == null) return;
+        bool want = _captionOverlay.HasCaption && Visible && WindowState != FormWindowState.Minimized && _crtOverlay?.IsPoweringOff != true;
+        if (want)
+        {
+            var (rect, radius) = CrtOverlayGeometry();
+            _captionOverlay.SyncBounds(rect, radius);
+            if (!_captionOverlay.Visible) _captionOverlay.Show();
+        }
+        else if (_captionOverlay.Visible)
+        {
+            _captionOverlay.Hide();
+        }
     }
 
     private void ToggleChannelFlyout()
@@ -523,6 +578,7 @@ internal sealed class VideoWindow : Form
 
     private void PositionFlyouts()
     {
+        SyncCaptionOverlay();
         if (_channelFlyout == null || _controlFlyout == null || _playerFlyout == null) return;
         if (!Visible || _fullscreen || WindowState == FormWindowState.Minimized) { HideFlyouts(); return; }
         Rectangle screen = ScreenBounds;
@@ -592,6 +648,7 @@ internal sealed class VideoWindow : Form
         else if (e.KeyCode == Keys.G) { ToggleGrilleStyle(); e.Handled = true; }
         else if (e.KeyCode == Keys.S) { ToggleScanlines(); e.Handled = true; }
         else if (e.KeyCode == Keys.E) { ToggleGuideMode(); e.Handled = true; }
+        else if (!_standalone && e.KeyCode == Keys.W) { AiCaptionsRequested?.Invoke(_liveCaptionActive ? "off" : "toggle"); e.Handled = true; }
         else if (e.KeyCode == Keys.L && _stage.HasContent) { _stage.ToggleSecondaryView(); e.Handled = true; }
         else if (e.KeyCode == Keys.A && _stage.HasContent) { TrackerActionRequested?.Invoke("amiga", 0); e.Handled = true; }
         else if (e.KeyCode == Keys.R) { SeekRequested?.Invoke(0); ShowOsd("RESTARTED 0:00"); e.Handled = true; }
@@ -654,6 +711,7 @@ internal sealed class VideoWindow : Form
                 _ = UnregisterHotKey(Handle, HkStop);
             }
             _frameCache?.Dispose();
+            _captionOverlay.Dispose();
             _scanlinesOverlay.Dispose();
             _crtOverlay.Dispose();
             _channelFlyout.Dispose();
@@ -756,7 +814,9 @@ internal sealed class VideoWindow : Form
                 BezelHit.ControlsTab => "Picture, volume & glass sliders (click to show / hide)",
                 BezelHit.LibraryTab => "Open library (O) — Live TV, Movies, Favourites & files",
                 BezelHit.PlayerTab => "Player controls (click to show / hide)",
-                BezelHit.SubToggle => "Subtitles (click to cycle tracks)",
+                BezelHit.SubToggle => _standalone
+                    ? "Subtitles (click to cycle tracks)"
+                    : "Subtitles (left-click: tracks · right-click: Whisper AI captions & .srt)",
                 _ => "",
             };
             _tip.SetToolTip(this, tip);
@@ -849,7 +909,7 @@ internal sealed class VideoWindow : Form
             DrawBezelIconTab(g, LibraryTabRect, _hover == BezelHit.LibraryTab, false, DrawLibraryIcon);
         using (var badgeFont = new Font("Segoe UI", 9.0f, FontStyle.Bold))
             LayeredFlyout.DrawBarMenu(g, PlayerTabRect, "R O D A", _hover == BezelHit.PlayerTab, _playerOpen, badgeFont);
-        DrawBezelIconTab(g, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive, DrawSubsIcon);
+        DrawBezelIconTab(g, SubToggleRect, _hover == BezelHit.SubToggle, _subsActive || _liveCaptionActive, DrawSubsIcon);
 
         // Transient OSD readout on the bottom rim beside the control that triggered it
         // (subtitle/raster messages sit right beside | SUB | on the right; volume/picture messages sit beside | CONTROLS | on the left)
